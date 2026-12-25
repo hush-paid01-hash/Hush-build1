@@ -63,10 +63,10 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "1ccf5231-0084-4d85-b655-a5bdd47fdba7"
+        "projectId": "6a850b6c-1603-4067-9577-8933c16a4a86"
       }
     },
-    "owner": "hushpaid-live",
+    "owner": "all-projects-team",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
