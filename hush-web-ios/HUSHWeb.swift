@@ -3,6 +3,7 @@ import WebKit
 
 @main final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
+    private var privacyCover: UIView?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = HushHome()
@@ -10,9 +11,19 @@ import WebKit
         self.window = window
         return true
     }
+    func applicationWillResignActive(_ application: UIApplication) {
+        guard let window = window, privacyCover == nil else { return }
+        let cover = UIView(frame: window.bounds)
+        cover.backgroundColor = .systemBackground
+        let title = UILabel(frame: cover.bounds)
+        title.text = "HUSH"; title.textAlignment = .center; title.font = .boldSystemFont(ofSize: 32)
+        cover.addSubview(title); window.addSubview(cover); privacyCover = cover
+    }
+    func applicationDidBecomeActive(_ application: UIApplication) { privacyCover?.removeFromSuperview(); privacyCover = nil }
+
 }
 
-private func httpsURL(_ raw: String) -> URL? {
+func httpsURL(_ raw: String) -> URL? {
     guard let parts = URLComponents(string: raw), parts.scheme?.lowercased() == "https",
           let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil else { return nil }
     return parts.url
@@ -21,6 +32,7 @@ private func httpsURL(_ raw: String) -> URL? {
 final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var shell: WKWebView!
     private var homeURL: URL!
+    private var temporaryStores: [String: WKWebsiteDataStore] = [:]
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -28,6 +40,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         config.websiteDataStore = .default()
         config.userContentController.add(self, name: "hushBrowse")
         config.userContentController.add(self, name: "hushBackup")
+        config.userContentController.add(self, name: "hushSession")
         shell = WKWebView(frame: .zero, configuration: config)
         shell.navigationDelegate = self
         shell.uiDelegate = self
@@ -52,6 +65,11 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL.path == homeURL?.standardizedFileURL.path,
               presentedViewController == nil else { return }
+        if message.name == "hushSession", let body = message.body as? [String: String] {
+            if body["action"] == "clear" { temporaryStores.removeAll() }
+            else if body["action"] == "close", let id = body["id"] { temporaryStores.removeValue(forKey: id) }
+            return
+        }
         if message.name == "hushBackup", let backup = message.body as? String, backup.utf8.count < 5_000_000 {
             let dest = FileManager.default.temporaryDirectory.appendingPathComponent("HUSH-encrypted-session-backup.json")
             if let data = backup.data(using: .utf8), (try? data.write(to: dest, options: [.atomic, .completeFileProtection])) != nil {
@@ -61,16 +79,99 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         }
         guard message.name == "hushBrowse", let body = message.body as? [String:Any],
               let raw = body["url"] as? String, let url = httpsURL(raw) else { return }
-        let browser = HushPage(initial: url, temporary: body["temporary"] as? Bool ?? true)
+        let temporary = body["temporary"] as? Bool ?? true
+        let id = body["id"] as? String ?? UUID().uuidString
+        let store: WKWebsiteDataStore
+        if temporary {
+            if temporaryStores.count >= 32 && temporaryStores[id] == nil { temporaryStores.removeAll() }
+            store = temporaryStores[id] ?? .nonPersistent()
+            temporaryStores[id] = store
+        } else { store = .default() }
+        let browser = HushPage(initial: url, temporary: temporary, store: store)
         browser.finished = { [weak self] last in
             guard let last = last, let data = try? JSONSerialization.data(withJSONObject: [last.absoluteString]),
                   let argument = String(data: data, encoding: .utf8) else { return }
             self?.shell.evaluateJavaScript("window.hushNativeClosed(" + argument + "[0])", completionHandler: nil)
         }
-        let nav = UINavigationController(rootViewController: browser)
-        nav.modalPresentationStyle = .fullScreen
-        present(nav, animated: true)
+        browser.modalPresentationStyle = .fullScreen
+        present(browser, animated: true)
     }
+#if HUSH_SMOKE_TEST
+    private var hasSmokeRun = false
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !hasSmokeRun else { return }; hasSmokeRun = true
+        let script = """
+        const wait = async fn => {for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,100))}throw Error('UI timeout')};
+        if(!window.isSecureContext || !crypto.subtle) throw Error('No WebCrypto secure context');
+        localStorage.setItem('hush-smoke-check','ok');
+        if(localStorage.getItem('hush-smoke-check')!=='ok')throw Error('No storage');
+        localStorage.removeItem('hush-smoke-check');
+        document.getElementById('passphrase').value='HushSmokeTestOnly-2026';
+        document.getElementById('confirmPassphrase').value='HushSmokeTestOnly-2026';
+        document.getElementById('gateForm').requestSubmit();
+        await wait(()=>!document.getElementById('main').hidden);
+        const raw=localStorage.getItem('hush-encrypted-session-v1');
+        const vault=JSON.parse(raw);
+        if(vault.kdf!=='PBKDF2-SHA256'||!vault.cipher||raw.includes('HushSmokeTestOnly'))throw Error('Invalid ciphertext');
+        const social=document.getElementById('social').childElementCount;
+        if(social!==16)throw Error('Incorrect directory');
+        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,version:document.querySelector('.brand small').textContent});
+        """
+        shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self = self else { return }
+            let dir = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+            func report(_ data: [String: Any]) {
+                if let bytes = try? JSONSerialization.data(withJSONObject: data) { try? bytes.write(to: dir.appendingPathComponent("hush-smoke.json")) }
+            }
+            switch result {
+            case .failure(let error): report(["ok":false,"error":error.localizedDescription])
+            case .success(let value):
+                guard let raw = value as? String, let bytes = raw.data(using: .utf8),
+                      var results = (try? JSONSerialization.jsonObject(with: bytes)) as? [String:Any] else {
+                    report(["ok":false,"error":"Bad JavaScript smoke result"]); return
+                }
+                let shot = UIGraphicsImageRenderer(size: self.view.bounds.size).image { _ in
+                    self.view.drawHierarchy(in: self.view.bounds, afterScreenUpdates: true)
+                }
+                try? shot.pngData()?.write(to: dir.appendingPathComponent("hush-start.png"))
+                do {
+                    let ordinary = URL(string:"https://example.com/?q=hi&utm_source=test")!
+                    let signed = URL(string:"https://example.com/?token=abc&utm_source=test")!
+                    guard HushPolicy.clean(ordinary).absoluteString == "https://example.com/?q=hi",
+                          HushPolicy.clean(signed) == signed,
+                          HushPolicy.isTracker(URL(string:"https://www.google-analytics.com/collect")!),
+                          !HushPolicy.isTracker(URL(string:"https://www.instagram.com/")!),
+                          let rules = HushPolicy.rules() else { report(["ok":false,"error":"Tracker policy failure"]); return }
+                    let store = HushDownloadStore(temporary:true)
+                    defer { store.clearTemporary() }
+                    let file = try store.destination("../../test.txt")
+                    try Data("download test".utf8).write(to:file)
+                    guard store.files().isEmpty else { report(["ok":false,"error":"Partial download visible"]); return }
+                    try store.complete(file)
+                    guard store.files().count == 1, store.files().first?.lastPathComponent == "test.txt" else { report(["ok":false,"error":"Download completion failed"]); return }
+                    results["downloadStorage"] = true; results["trackerPolicy"] = true
+                    WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"HUSH-smoke-rules-v08",encodedContentRuleList:rules) { rule, error in
+                        DispatchQueue.main.async {
+                            guard rule != nil else { report(["ok":false,"error":error?.localizedDescription ?? "Rule compile failed"]); return }
+                            results["contentRulesCompiled"] = true
+                            self.shell.evaluateJavaScript("document.querySelector('[aria-label=\"Social: Instagram\"]').click()") { _, error in
+                                guard error == nil else { report(["ok":false,"error":"Could not select Instagram"]); return }
+                                DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+                                    guard let browser = self.presentedViewController as? HushPage, browser.initial.host == "www.instagram.com" else {
+                                        report(["ok":false,"error":"In-app native browser bridge did not open"]); return
+                                    }
+                                    results["inAppInstagramView"] = true
+                                    report(results)
+                                }
+                            }
+                        }
+                    }
+                } catch { report(["ok":false,"error":error.localizedDescription]) }
+            }
+        }
+
+    }
+#endif
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let alert = UIAlertController(title: "HUSH", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
@@ -82,79 +183,4 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         alert.addAction(UIAlertAction(title: "Continue", style: .default) { _ in completionHandler(true) })
         present(alert, animated: true)
     }
-}
-
-final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, UITextFieldDelegate {
-    let initial: URL
-    let temporary: Bool
-    var finished: ((URL?) -> Void)?
-    private var page: WKWebView!
-    private let address = UITextField()
-    private var back: UIBarButtonItem!
-    private var forward: UIBarButtonItem!
-    private var lastCommitted: URL?
-    init(initial: URL, temporary: Bool) { self.initial = initial; self.temporary = temporary; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = temporary ? .nonPersistent() : .default()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        page = WKWebView(frame: .zero, configuration: config)
-        page.navigationDelegate = self; page.uiDelegate = self
-        page.allowsBackForwardNavigationGestures = true
-        page.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(page)
-        NSLayoutConstraint.activate([page.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-                                    page.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-                                    page.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                                    page.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
-        address.borderStyle = .roundedRect
-        address.font = .systemFont(ofSize: 15)
-        address.autocapitalizationType = .none
-        address.autocorrectionType = .no
-        address.keyboardType = .URL
-        address.returnKeyType = .go
-        address.clearButtonMode = .whileEditing
-        address.delegate = self
-        address.text = initial.absoluteString
-        navigationItem.titleView = address
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "HUSH", style: .plain, target: self, action: #selector(done))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reload))
-        back = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(goBack))
-        forward = UIBarButtonItem(image: UIImage(systemName: "chevron.right"), style: .plain, target: self, action: #selector(goForward))
-        let label = UIBarButtonItem(title: temporary ? "Temporary" : "HUSH Browser", style: .plain, target: nil, action: nil)
-        label.isEnabled = false
-        toolbarItems = [back, UIBarButtonItem.flexibleSpace(), forward, UIBarButtonItem.flexibleSpace(), label]
-        navigationController?.setToolbarHidden(false, animated: false)
-        go(initial)
-    }
-    private func go(_ url: URL) { page.load(URLRequest(url: url)); update() }
-    @objc private func done() { let last = lastCommitted; let callback = finished; dismiss(animated: true) { callback?(last) } }
-    @objc private func reload() { page.reload() }
-    @objc private func goBack() { if page.canGoBack { page.goBack() } }
-    @objc private func goForward() { if page.canGoForward { page.goForward() } }
-    private func update() { back?.isEnabled = page.canGoBack; forward?.isEnabled = page.canGoForward }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        let raw = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = httpsURL(raw) ?? (raw.contains(" ") ? nil : httpsURL("https://" + raw)) { go(url) }
-        else { var c = URLComponents(string: "https://duckduckgo.com/")!; c.queryItems = [URLQueryItem(name:"q",value:raw)]; if let url = c.url { go(url) } }
-        textField.resignFirstResponder(); return true
-    }
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let raw = action.request.url?.absoluteString else { decisionHandler(.cancel); return }
-        if let _ = httpsURL(raw) { decisionHandler(.allow) }
-        else if action.targetFrame?.isMainFrame == false && raw == "about:blank" { decisionHandler(.allow) }
-        else { decisionHandler(.cancel) }
-    }
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.targetFrame == nil, let raw = action.request.url?.absoluteString, httpsURL(raw) != nil { webView.load(action.request) }
-        return nil
-    }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if let url = webView.url, httpsURL(url.absoluteString) != nil { lastCommitted = url; address.text = url.absoluteString }; update()
-    }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update() }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { update() }
 }

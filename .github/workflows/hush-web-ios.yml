@@ -1,7 +1,7 @@
 name: HUSH Web Browser iPhone IPA
 on:
   push:
-    branches: [build/hush-web-ios-v07]
+    branches: [build/hush-web-ios-v08]
     paths:
       - 'hush-web-ios/**'
       - '.github/workflows/hush-web-ios.yml'
@@ -23,7 +23,26 @@ jobs:
         run: bash hush-web-ios/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: HUSH-Web-Browser-v0.7.1-iPhone-unsigned
+          name: HUSH-Web-Browser-v0.8.0-iPhone-unsigned
           path: hush-web-ios/dist/
           if-no-files-found: error
+          retention-days: 7
+  smoke:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify local iPhone WebKit session and start screen
+        run: bash hush-web-ios/smoke-ios.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: HUSH-Web-v08-ios-smoke
+          path: hush-web-ios/smoke/
+          if-no-files-found: warn
           retention-days: 7
