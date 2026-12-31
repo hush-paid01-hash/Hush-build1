@@ -75,7 +75,8 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         let toolbar = UIStackView(arrangedSubviews: [
             back, forward, button("house", "HUSH start page", #selector(done)),
             button("arrow.clockwise", "Reload", #selector(reload)), shield,
-            button("arrow.down.circle", "Downloads", #selector(showDownloads))
+            button("arrow.down.circle", "Downloads", #selector(showDownloads)),
+            button("lock.shield", "HUSH VPN", #selector(showVPN))
         ])
         toolbar.axis = .horizontal; toolbar.distribution = .fillEqually
         let chrome = UIStackView(arrangedSubviews: [hostLabel, progress, address, toolbar, statusLabel])
@@ -163,6 +164,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     @objc private func reload() { page.reload() }
     @objc private func goBack() { if page.canGoBack { page.goBack() } }
     @objc private func goForward() { if page.canGoForward { page.goForward() } }
+    @objc private func showVPN() { HushVPN.show(from: self) }
     @objc private func showDownloads() {
         let list = HushDownloadsList(store: downloads, pending: Set(destinations.values))
         present(UINavigationController(rootViewController: list), animated: true)

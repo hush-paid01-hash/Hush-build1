@@ -31,6 +31,7 @@ func httpsURL(_ raw: String) -> URL? {
 
 final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var shell: WKWebView!
+    private let vpnButton = UIButton(type: .system)
     private var homeURL: URL!
     private var temporaryStores: [String: WKWebsiteDataStore] = [:]
     override func viewDidLoad() {
@@ -47,8 +48,20 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         shell.scrollView.contentInsetAdjustmentBehavior = .never
         shell.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(shell)
+        var vpnConfig = UIButton.Configuration.tinted()
+        vpnConfig.title = "VPN"
+        vpnConfig.image = UIImage(systemName: "lock.shield")
+        vpnConfig.imagePadding = 6
+        vpnButton.configuration = vpnConfig
+        vpnButton.accessibilityIdentifier = "HUSHVPNButton"
+        vpnButton.addTarget(self, action: #selector(openVPN), for: .touchUpInside)
+        vpnButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(vpnButton)
         NSLayoutConstraint.activate([
-            shell.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            vpnButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            vpnButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            vpnButton.heightAnchor.constraint(equalToConstant: 44),
+            shell.topAnchor.constraint(equalTo: vpnButton.bottomAnchor),
             shell.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             shell.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             shell.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
@@ -56,6 +69,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         homeURL = page
         shell.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
     }
+    @objc private func openVPN() { HushVPN.show(from: self) }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url, url.isFileURL, url.standardizedFileURL.path == homeURL?.standardizedFileURL.path else {
             decisionHandler(.cancel); return
@@ -150,6 +164,10 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                     try store.complete(file)
                     guard store.files().count == 1, store.files().first?.lastPathComponent == "test.txt" else { report(["ok":false,"error":"Download completion failed"]); return }
                     results["downloadStorage"] = true; results["trackerPolicy"] = true
+                    let vpnPreview = HushVPN(); vpnPreview.loadViewIfNeeded()
+                    guard self.vpnButton.configuration?.title == "VPN", vpnPreview.title == "HUSH VPN" else { report(["ok":false,"error":"VPN controls not present"]); return }
+                    results["vpnControlsRendered"] = true
+                    results["vpnTunnelTested"] = false
                     WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"HUSH-smoke-rules-v08",encodedContentRuleList:rules) { rule, error in
                         DispatchQueue.main.async {
                             guard rule != nil else { report(["ok":false,"error":error?.localizedDescription ?? "Rule compile failed"]); return }

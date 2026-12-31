@@ -6,7 +6,7 @@ app="$RUNNER_TEMP/HUSHSmoke.app"
 mkdir -p "$app/Web" smoke
 cp Web/{index.html,style.css,bundle.js,brand.svg,icon.svg,icon-192.png,icon-512.png,manifest.webmanifest} "$app/Web/"
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-xcrun --sdk iphonesimulator swiftc -D HUSH_SMOKE_TEST -target arm64-apple-ios16.0-simulator -sdk "$sdk" -framework UIKit -framework WebKit -parse-as-library HUSHWeb.swift HushPage.swift HushPolicy.swift HushDownloadStore.swift -o "$app/HUSHSmoke"
+xcrun --sdk iphonesimulator swiftc -D HUSH_SMOKE_TEST -target arm64-apple-ios16.0-simulator -sdk "$sdk" -framework UIKit -framework WebKit -framework NetworkExtension -framework Security -parse-as-library HUSHWeb.swift HushPage.swift HushPolicy.swift HushDownloadStore.swift HushVPN.swift -o "$app/HUSHSmoke"
 APP_PATH="$app" python3 - <<'PY'
 import os,plistlib
 from pathlib import Path
@@ -25,4 +25,4 @@ test -f "$data/Documents/hush-smoke.json"
 cp "$data/Documents/hush-smoke.json" smoke/result.json
 test ! -f "$data/Documents/hush-start.png" || cp "$data/Documents/hush-start.png" smoke/hush-start.png
 cat smoke/result.json
-python3 -c 'import json; d=json.load(open("smoke/result.json")); assert d["ok"] and d["encryptedSession"] and d["socialIcons"]==16 and d["downloadStorage"] and d["contentRulesCompiled"] and d["inAppInstagramView"]'
+python3 -c 'import json; d=json.load(open("smoke/result.json")); assert d["ok"] and d["encryptedSession"] and d["socialIcons"]==16 and d["downloadStorage"] and d["contentRulesCompiled"] and d["inAppInstagramView"] and d["vpnControlsRendered"] and not d["vpnTunnelTested"]'
