@@ -1,0 +1,65 @@
+name: HUSH unsigned device IPA
+on:
+  push:
+    branches: [build/unsigned-ipa-20261231]
+    paths:
+      - '.github/workflows/hush-unsigned-ipa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      # This client configuration is embedded in the mobile JS bundle by design.
+      EXPO_PUBLIC_SUPABASE_URL: 'https://wcpzwzowugmxinlrekmq.supabase.co'
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_PEQ6lMXM7LGct--OksyaWg_8Ngi9ARi'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Generate native iOS project
+        run: |
+          node -e "const fs=require('fs');const p='app.json';const a=JSON.parse(fs.readFileSync(p));a.expo.ios.bundleIdentifier='com.hush.browser';fs.writeFileSync(p,JSON.stringify(a,null,2))"
+          npx expo prebuild --platform ios --no-install
+          cd ios
+          pod install
+      - name: Compile Release for physical iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)"
+          test -n "$workspace"
+          scheme="$(basename "$workspace" .xcworkspace)"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/HushDerived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+      - name: Package and validate unsigned device IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(find "$RUNNER_TEMP/HushDerived/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")"
+          test -f "$app/$executable"
+          xcrun lipo -archs "$app/$executable" | grep -w arm64
+          xcrun vtool -show-build "$app/$executable" | grep -w IOS
+          test -n "$(find "$app" -name main.jsbundle -print -quit)"
+          mkdir -p "$RUNNER_TEMP/package/Payload" dist
+          ditto "$app" "$RUNNER_TEMP/package/Payload/$(basename "$app")"
+          (cd "$RUNNER_TEMP/package" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/dist/HUSH-Browser-unsigned.ipa" Payload)
+          unzip -tq dist/HUSH-Browser-unsigned.ipa
+          shasum -a 256 dist/HUSH-Browser-unsigned.ipa > dist/HUSH-Browser-unsigned.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HUSH-Browser-iPhone-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
