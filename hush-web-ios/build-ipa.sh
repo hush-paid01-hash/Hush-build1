@@ -16,14 +16,15 @@ import os, plistlib
 from pathlib import Path
 p=Path(os.environ['APP_PATH'])/'Info.plist'
 p.write_bytes(plistlib.dumps({
-'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'HUSHWeb','CFBundleIdentifier':'com.hush.webbrowser','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'HUSH Web Browser','CFBundleDisplayName':'HUSH Web','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.8.0','CFBundleVersion':'2','CFBundleSupportedPlatforms':['iPhoneOS'],'MinimumOSVersion':'16.0','LSRequiresIPhoneOS':True,'UIDeviceFamily':[1],'UILaunchScreen':{},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'CFBundleIconName':'AppIcon'}},'UIRequiresFullScreen':True,
+'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'HUSHWeb','CFBundleIdentifier':'Azor8289','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'HUSH Web Browser','CFBundleDisplayName':'HUSH Web','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.8.1','CFBundleVersion':'3','CFBundleSupportedPlatforms':['iPhoneOS'],'MinimumOSVersion':'16.0','LSRequiresIPhoneOS':True,'UIDeviceFamily':[1],'UILaunchScreen':{},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'CFBundleIconName':'AppIcon'}},'UIRequiresFullScreen':True,
 }))
 PY
 plutil -lint "$app/Info.plist"
+test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = Azor8289
 xcrun lipo -archs "$app/HUSHWeb" | grep -w arm64
 xcrun vtool -show-build "$app/HUSHWeb" | grep -w IOS
 test -s "$app/Web/bundle.js"
 grep -q 'Web Browser v0.8' "$app/Web/index.html"
-(cd "$root" && zip -qry "$GITHUB_WORKSPACE/hush-web-ios/dist/HUSH-Web-Browser-v0.8.0-unsigned.ipa" Payload)
-unzip -tq dist/HUSH-Web-Browser-v0.8.0-unsigned.ipa
-shasum -a 256 dist/HUSH-Web-Browser-v0.8.0-unsigned.ipa > dist/HUSH-Web-Browser-v0.8.0-unsigned.ipa.sha256
+(cd "$root" && zip -qry "$GITHUB_WORKSPACE/hush-web-ios/dist/HUSH-Web-Browser-v0.8.1-Azor8289-unsigned.ipa" Payload)
+unzip -tq dist/HUSH-Web-Browser-v0.8.1-Azor8289-unsigned.ipa
+shasum -a 256 dist/HUSH-Web-Browser-v0.8.1-Azor8289-unsigned.ipa > dist/HUSH-Web-Browser-v0.8.1-Azor8289-unsigned.ipa.sha256
