@@ -1,0 +1,188 @@
+import {socialPlatforms,address,resolveInput,visit,move,tab,restore,persistentState,directOnly,defaultFavorites,recordRecent,rememberClosed,MAX_TABS,MAX_BOOKMARKS,ENGINES} from './navigation.mjs';
+import {svg,icon,brandMarkup} from './icons.mjs';
+import {KEY,LEGACY,derive,seal,unseal,newSalt,cleanTracking,isTracker} from './privacy.mjs';
+const $=id=>document.getElementById(id);
+document.querySelectorAll('[data-icon]').forEach(e=>icon(e,e.dataset.icon));
+let {tabs,active,bookmarks,theme,recent,favorites,closed,engine,saveHistory,allowExternal}=restore(null);
+let key=null,salt=null,baseline=null,saveChain=Promise.resolve(),guestMode=false,unlocked=false,lastSnapshot='',storageProblem=false;
+let loadedUrl='',loadedTab=null;const cur=()=>tabs[active];const url=()=>cur().history[cur().index];const status=t=>{$('status').textContent=t};
+const snapshot=()=>persistentState(tabs,active,bookmarks,theme,{recent,favorites,closed,engine,saveHistory,allowExternal});
+function applyState(raw){({tabs,active,bookmarks,theme,recent,favorites,closed,engine,saveHistory,allowExternal}=restore(raw))}
+function persist(){
+ if(!unlocked||guestMode||!key)return;
+ const state=snapshot(),serialized=JSON.stringify(state);if(serialized===lastSnapshot)return;
+ lastSnapshot=serialized;
+ saveChain=saveChain.then(async()=>{
+  if(storageProblem)return;
+  const encrypted=await seal(key,salt,state);
+  if(localStorage.getItem(KEY)!==baseline)throw Error('Session changed in another window');
+  localStorage.setItem(KEY,encrypted);baseline=encrypted;
+ }).catch(()=>{storageProblem=true;status('Encrypted session could not be saved. Lock and reopen before continuing.')});
+}
+function openBrowser(raw,guest=false){guestMode=guest;unlocked=true;applyState(raw);$('gate').hidden=true;$('main').hidden=false;$('chrome').hidden=false;render()}
+let savedVault=null,legacyRaw=null,resetting=false,busy=false;
+try{savedVault=localStorage.getItem(KEY);legacyRaw=localStorage.getItem(LEGACY)}catch{storageProblem=true}
+function gateMode(reset=false){
+ resetting=reset;
+ const existing=savedVault!==null;
+ const making=!existing||reset;
+ $('gateTitle').textContent=reset?'Reset HUSH passphrase':existing?'Unlock HUSH':'Protect your HUSH session';
+ $('gateInfo').textContent=reset?'Choose a new passphrase to start a new encrypted session.':existing?'Enter your passphrase to decrypt tabs, history, bookmarks and favorites on this device.':'Your tabs, history, bookmarks and favorites stay encrypted on this device. Choose a strong passphrase; HUSH cannot recover it.';
+ $('passphrase').autocomplete=making?'new-password':'current-password';
+ $('passphrase').minLength=making?12:1;
+ $('confirmField').hidden=!making;$('confirmPassphrase').required=making;
+ $('resetConsent').hidden=!reset;$('resetConfirm').required=reset;$('resetConfirm').checked=false;
+ $('gateSubmit').textContent=reset?'Reset and create new session':existing?'Unlock HUSH':'Encrypt and open HUSH';
+ $('resetToggle').hidden=!existing;$('resetToggle').textContent=reset?'Cancel reset':'Forgot passphrase? Reset';
+ $('exportBackup').hidden=!reset;
+ $('passphrase').value='';$('confirmPassphrase').value='';$('gateError').textContent='';
+}
+gateMode();
+const unavailable=storageProblem||!globalThis.crypto?.subtle;
+if(unavailable){$('gateError').textContent='Secure storage is unavailable. You may browse without saving.';$('gateSubmit').disabled=true;$('resetToggle').disabled=true}
+$('resetToggle').onclick=()=>{if(!busy&&!unavailable)gateMode(!resetting)};
+$('exportBackup').onclick=()=>{
+ if(busy||!resetting||savedVault===null)return;
+ try{
+  if(window.webkit?.messageHandlers?.hushBackup){window.webkit.messageHandlers.hushBackup.postMessage(savedVault);$('gateError').textContent='Encrypted backup ready to share.';return}
+  const url=URL.createObjectURL(new Blob([savedVault],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download='HUSH-encrypted-session-backup.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+  $('gateError').textContent='Encrypted backup download requested. Keep it somewhere safe; your original passphrase is still required.';
+ }catch{$('gateError').textContent='Backup download unavailable on this device. Reset only if you accept losing the old session.'}
+};
+$('gateForm').onsubmit=async e=>{
+ e.preventDefault();if(busy||unavailable)return;
+ const pass=$('passphrase').value,reset=resetting;
+ $('gateError').textContent='';
+ if((savedVault===null||reset)&&(pass.length<12||pass!==$('confirmPassphrase').value)){ $('gateError').textContent='Use at least 12 characters and confirm the same passphrase.';return}
+ if(reset&&!$('resetConfirm').checked){$('gateError').textContent='Confirm that you understand the old session will be replaced.';return}
+ busy=true;for(const id of ['gateSubmit','guest','resetToggle','exportBackup'])$(id).disabled=true;
+ try{
+  if(reset){
+   // Encrypt an empty session before touching storage. Never erase on cancellation or failure.
+   const newSession=restore(null),nextSalt=newSalt(),nextKey=await derive(pass,nextSalt);
+   const encrypted=await seal(nextKey,nextSalt,newSession);
+   if(localStorage.getItem(KEY)!==savedVault||localStorage.getItem(LEGACY)!==legacyRaw)throw Error('Session changed');
+   if(!$('resetConfirm').checked)throw Error('Confirmation withdrawn');
+   localStorage.setItem(KEY,encrypted); // One atomic replacement, no remove/empty interval.
+   key=nextKey;salt=nextSalt;baseline=encrypted;lastSnapshot=JSON.stringify(newSession);
+   if(legacyRaw!==null){try{localStorage.removeItem(LEGACY)}catch{}}
+   openBrowser(JSON.stringify(newSession));
+   status('Passphrase reset. A new encrypted session is ready.');
+  }else if(savedVault!==null){
+   const result=await unseal(savedVault,pass);key=result.key;salt=result.salt;baseline=savedVault;
+   if(localStorage.getItem(KEY)!==baseline)throw Error('Session changed');
+   if(localStorage.getItem(LEGACY)!==null)localStorage.removeItem(LEGACY);
+   openBrowser(result.state);
+  }else{
+   if(localStorage.getItem(KEY)!==null||localStorage.getItem(LEGACY)!==legacyRaw)throw Error('Session changed');
+   salt=newSalt();key=await derive(pass,salt);applyState(legacyRaw);
+   const encrypted=await seal(key,salt,snapshot());
+   if(localStorage.getItem(KEY)!==null||localStorage.getItem(LEGACY)!==legacyRaw)throw Error('Session changed');
+   localStorage.setItem(KEY,encrypted);baseline=encrypted;
+   localStorage.removeItem(LEGACY);openBrowser(JSON.stringify(snapshot()));
+  }
+ }catch{key=null;salt=null;$('gateError').textContent=reset?'Unable to reset. Reload HUSH and try again; the previous session was not intentionally deleted.':'Could not unlock or save the encrypted session. Check your passphrase and storage; existing data has not been reset.'}
+ finally{busy=false;$('passphrase').value='';$('confirmPassphrase').value='';for(const id of ['gateSubmit','guest','resetToggle','exportBackup'])$(id).disabled=false}
+};
+$('guest').onclick=()=>{ $('passphrase').value='';$('confirmPassphrase').value='';openBrowser(null,true)};
+async function lockSession(){dismiss();await saveChain;location.reload()}
+window.addEventListener('storage',e=>{if(unlocked&&!guestMode&&e.key===KEY&&e.newValue!==baseline){storageProblem=true;status('Session changed in another HUSH window. Lock and reopen to prevent conflicts.')}});
+function applyTheme(){const effective=theme==='system'?(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark'):theme;document.documentElement.dataset.theme=effective;document.querySelector('meta[name="theme-color"]').content=effective==='light'?'#f9f7f7':'#101720'}
+function button(label,fn,cls,ic){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;if(cls)b.className=cls;if(ic)icon(b,ic);return b}
+function text(tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e}
+function hideSuggestions(){$('suggestions').hidden=true;$('go').hidden=true}
+function dismiss(){if($('sheet').open)$('sheet').close();hideSuggestions()}
+function show(title){hideSuggestions();$('sheetTitle').textContent=title;$('sheetContent').replaceChildren();if(!$('sheet').open)$('sheet').showModal();return $('sheetContent')}
+function closeTab(i){closed=rememberClosed(closed,tabs[i]);tabs.splice(i,1);if(!tabs.length)tabs.push(tab());if(i<active)active--;active=Math.min(active,tabs.length-1);render()}
+function newTab(privateMode=false){if(tabs.length>=MAX_TABS){status('Close a tab before opening another.');return}tabs.push(tab(privateMode));active=tabs.length-1;dismiss();render()}
+function switchTab(i){active=i;dismiss();render();openNativePage()}
+function openNativePage(){const u=url();if(u&&!isTracker(u))window.webkit?.messageHandlers?.hushBrowse?.postMessage({url:cleanTracking(u).url,temporary:guestMode||cur().private})}
+window.hushNativeClosed=function(u){const t=address(u);if(t&&!isTracker(t)&&t!==url()){visit(cur(),cleanTracking(t).url);recent=recordRecent(recent,cleanTracking(t).url,cur().private,saveHistory);render()}};
+function go(input){const t=resolveInput(input,engine);if(!t){status('Enter a valid HTTPS address or search phrase.');return}if(isTracker(t.url)){status('Known tracker address blocked.');return}const cleaned=cleanTracking(t.url);visit(cur(),cleaned.url);recent=recordRecent(recent,cleaned.url,cur().private,saveHistory);dismiss();render();if(cleaned.removed)status('Removed '+cleaned.removed+' tracking parameter(s).');$('address').blur();openNativePage()}
+function clearPreview(){if(loadedUrl||$('frame').getAttribute('src'))$('frame').removeAttribute('src');$('frame').hidden=true;loadedUrl='';loadedTab=null}
+function displayName(u){return u?new URL(u).hostname.replace(/^www\./,''):'Start Page'}
+function favoriteButton(f,social=false){const b=button('',()=>go(f.url),'favorite');b.setAttribute('aria-label',(social?'Social: ':'')+f.title);const mark=text('span','','favoriteIcon');const logo=brandMarkup(new URL(f.url).hostname);if(logo)mark.innerHTML=logo;else mark.textContent=f.title.slice(0,1).toUpperCase();b.append(mark,text('span',f.title,'favoriteLabel'));return b}
+function row(label,onClick,action,actionLabel){const r=document.createElement('div');r.className='listRow';const b=button(label,onClick);r.append(b);if(action){const a=button('×',action);a.setAttribute('aria-label',actionLabel||'Remove '+label);r.append(a)}return r}
+function renderStart(){
+ const old=$('privacyBadge');if(old)old.remove();
+ const badge=button(guestMode?'Guest session · Not saved':'Encrypted session · Privacy settings',()=>library('settings'),'privacyBadge','lock');badge.id='privacyBadge';$('start').insertBefore(badge,$('favorites').previousElementSibling);
+
+ $('favorites').replaceChildren();$('social').replaceChildren();$('recent').replaceChildren();
+ for(const f of socialPlatforms)$('social').append(favoriteButton(f,true));
+ const list=cur().private?defaultFavorites():favorites;
+ for(const f of list)$('favorites').append(favoriteButton(f));
+ $('addFavorite').disabled=cur().private;$('manageFavorites').disabled=cur().private;
+ if(cur().private||!recent.length){const empty=text('div','','emptyRecent');icon(empty,'clock');empty.append(text('strong',cur().private?'Temporary browsing':'No recently visited sites'),text('small',cur().private?'HUSH will not save addresses from this tab.':'Sites you visit will appear here.'));$('recent').append(empty)}
+ else for(const u of recent.slice(0,3)){$('recent').append(row(displayName(u),()=>go(u)))}
+}
+function render(){
+ const t=cur(),u=url();persist();applyTheme();hideSuggestions();
+ $('address').value=u;$('tabCount').textContent=tabs.length;$('back').disabled=t.index===0;$('forward').disabled=t.index===t.history.length-1;$('newTab').disabled=tabs.length>=MAX_TABS;$('share').disabled=false;
+ $('mode').hidden=!t.private;$('start').hidden=!!u;$('page').hidden=!u;
+ $('bookmark').disabled=!u||t.private;$('bookmark').textContent=!t.private&&bookmarks.includes(u)?'Remove bookmark':'Save bookmark';icon($('bookmark'),'star');$('saveFavorite').disabled=!u||t.private||favorites.some(f=>f.url===u);
+ const blocked=!!u&&isTracker(u),mayPreview=!!u&&!blocked;if(loadedUrl!==u||loadedTab!==t||!mayPreview)clearPreview();
+ if(u){$('siteName').textContent=displayName(u);$('external').hidden=true;if(!blocked)$('external').href=cleanTracking(u).url;else $('external').removeAttribute('href');$('pageExplanation').textContent=blocked?'Known tracker address blocked.':'Open this website inside HUSH’s native browser.'}
+ $('preview').hidden=!mayPreview||!!loadedUrl;renderStart();status(storageProblem&&!guestMode?'Encrypted session not saved. Lock and reopen.':guestMode?'Guest session: changes are not saved.':'');
+}
+function actions(root,items){const div=text('div','','rowActions');for(const b of items)div.append(b);root.append(div)}
+function tabOverview(){
+ const root=show('Tabs');actions(root,[button('+ New tab',()=>newTab(),'primary'),button('Temporary tab',()=>newTab(true),'secondary','lock')]);
+ const grid=text('div','','tabGrid');
+ tabs.forEach((t,i)=>{const card=text('div','','tabCard'+(i===active?' active':''));let u=t.history[t.index];const open=button((t.private?'Temporary · ':'')+displayName(u),()=>switchTab(i),'open',t.private?'lock':u?'globe':'home');open.setAttribute('aria-label','Switch to '+(t.private?'temporary ':'')+displayName(u)+' tab '+(i+1));const close=button('Close',()=>{closeTab(i);tabOverview()},'close');close.setAttribute('aria-label','Close tab '+(i+1));card.append(open,close);grid.append(card)});root.append(grid);
+ if(closed.length&&!cur().private){root.append(text('h3','Recently closed','sheetTitle'));for(let i=0;i<closed.length;i++){const t=closed[i],u=t.history[t.index];root.append(row(displayName(u),()=>{if(tabs.length>=MAX_TABS){status('Close a tab before reopening another.');return}tabs.push(closed.splice(i,1)[0]);active=tabs.length-1;dismiss();render()}))}}
+ root.append(text('p','Temporary tabs use a nonpersistent native web session.','sheetNote'));
+}
+function favoriteEditor(index=null,preset=''){
+ const old=index===null?null:favorites[index];const root=show(old?'Edit favorite':'Add favorite');
+ const title=text('label','Name','field'),titleInput=document.createElement('input');titleInput.maxLength=100;titleInput.value=old?.title||(preset?displayName(preset):'');titleInput.placeholder='Favorite name';titleInput.required=true;title.append(titleInput);
+ const field=text('label','HTTPS website','field'),input=document.createElement('input');input.type='text';input.inputMode='url';input.autocapitalize='none';input.autocomplete='off';input.value=old?.url||preset;input.placeholder='https://example.com';field.append(input);
+ const error=text('p','','sheetNote');root.append(title,field,error,button('Save favorite',()=>{
+  const u=address(input.value),name=titleInput.value.trim();if(!u||!name){error.textContent='Enter a name and valid HTTPS website.';return}if(favorites.some((f,i)=>i!==index&&f.url===u)){error.textContent='That website is already a favorite.';return}
+  if(index===null){if(favorites.length>=MAX_BOOKMARKS){error.textContent='Favorite limit reached.';return}favorites.push({title:name,url:u})}else favorites[index]={title:name,url:u};render();manageFavorites();
+ },'primary'));
+}
+function manageFavorites(){
+ const root=show('Manage favorites');actions(root,[button('+ Add favorite',()=>favoriteEditor(),'primary'),button('Settings',()=>library('settings'),'secondary','gear')]);
+ if(!favorites.length)root.append(text('p','No favorites yet. Add one above.','sheetNote'));
+ favorites.forEach((f,i)=>root.append(row(f.title,()=>favoriteEditor(i),()=>{favorites.splice(i,1);render();manageFavorites()},'Remove favorite '+f.title)));
+ root.append(button('Restore default favorites',()=>{if(confirm('Replace your favorites with the six default websites?')){favorites=defaultFavorites();render();manageFavorites()}},'secondary'));
+}
+function library(page='bookmarks'){
+ const root=show('Library'),seg=text('div','','segment');
+ for(const [k,name] of [['bookmarks','Bookmarks'],['history','History'],['settings','Settings']])seg.append(button(name,()=>library(k),k===page?'active':''));
+ root.append(seg);
+ if(page==='settings'){
+  const themeLabel=text('label','Appearance','field'),themeSelect=document.createElement('select');for(const t of ['light','dark','system']){const opt=text('option',t[0].toUpperCase()+t.slice(1));opt.value=t;themeSelect.append(opt)}themeSelect.value=theme;themeSelect.onchange=()=>{theme=themeSelect.value;render()};themeLabel.append(themeSelect);
+  const engineLabel=text('label','Search engine','field'),select=document.createElement('select');for(const [key,label] of [['duckduckgo','DuckDuckGo'],['google','Google'],['bing','Bing']]){const opt=text('option',label);opt.value=key;select.append(opt)}select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
+  const toggle=text('label','Save recently visited sites','toggleRow'),check=document.createElement('input');check.type='checkbox';check.checked=saveHistory;check.onchange=()=>{saveHistory=check.checked;render()};toggle.append(check);
+  const outgoing=text('label','Allow explicit links outside HUSH','toggleRow'),outside=document.createElement('input');outside.type='checkbox';outside.checked=allowExternal;outside.onchange=()=>{allowExternal=outside.checked;render()};outgoing.append(outside);
+  outgoing.hidden=true;root.append(text('h3','Privacy & security','sheetTitle'),text('p',guestMode?'Guest mode · Nothing is persisted.':'Encrypted session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock'),text('p','VPN: not controlled by HUSH. Connect your existing iPhone VPN in Settings.','sheetNote'),text('p','Known tracking destinations and common tracking link parameters are blocked or removed. This does not block all tracking inside third-party sites.','sheetNote'),outgoing,text('p','External apps are blocked in this edition.','sheetNote'),themeLabel,engineLabel,toggle,text('p','This controls the recent list only. Ordinary open tabs still keep their entered addresses for session recovery.','sheetNote'),button('Manage favorites',manageFavorites,'secondary'),text('hr','','dividerLine'),button('Clear session and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger'),text('p','HUSH encrypts its own saved session, not ordinary website login cookies or network traffic. Temporary and guest browsing use nonpersistent website storage.','sheetNote'));return;
+ }
+ if(cur().private){root.append(text('p','Saved data is hidden in temporary tabs. Switch to an ordinary tab to access it.','sheetNote'));return}
+ const items=page==='bookmarks'?bookmarks:recent;
+ if(!items.length)root.append(text('p',page==='bookmarks'?'No bookmarks. Save a website from its destination screen.':'No recently entered websites.','sheetNote'));
+ for(const u of items)root.append(row(displayName(u),()=>go(u),()=>{if(page==='bookmarks')bookmarks=bookmarks.filter(v=>v!==u);else recent=recent.filter(v=>v!==u);render();library(page)},'Remove '+displayName(u)));
+ if(items.length)root.append(button(page==='bookmarks'?'Clear bookmarks':'Clear recently visited',()=>{if(confirm('Clear this list?')){if(page==='bookmarks')bookmarks=[];else recent=[];render();library(page)}},'secondary danger'));
+}
+function suggestions(){
+ const q=$('address').value.trim().toLowerCase();$('go').hidden=!q;
+ const wrap=$('suggestions');wrap.replaceChildren();if(!q||cur().private){wrap.hidden=true;return}
+ const matches=[...new Set([...favorites.map(f=>f.url),...bookmarks,...recent])].filter(u=>u.toLowerCase().includes(q)).slice(0,5);
+ for(const u of matches)wrap.append(row(displayName(u),()=>go(u)));wrap.hidden=!matches.length;
+}
+$('form').onsubmit=e=>{e.preventDefault();go($('address').value)};
+$('address').oninput=suggestions;$('address').onfocus=()=>{$('go').hidden=false};$('address').onkeydown=e=>{if(e.key==='Escape'){hideSuggestions();$('address').blur()}};
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#form,#suggestions'))hideSuggestions()});
+$('tabCount').onclick=tabOverview;$('tabOverview').onclick=tabOverview;$('newTab').onclick=()=>newTab();
+$('back').onclick=()=>{move(cur(),-1);render();openNativePage()};$('forward').onclick=()=>{move(cur(),1);render();openNativePage()};$('home').onclick=()=>{visit(cur(),'');render()};
+$('library').onclick=()=>library();$('dismiss').onclick=dismiss;
+$('addFavorite').onclick=()=>favoriteEditor();$('manageFavorites').onclick=manageFavorites;
+$('saveFavorite').onclick=()=>favoriteEditor(null,url());
+$('bookmark').onclick=()=>{const u=url();if(!u||cur().private)return;if(bookmarks.includes(u))bookmarks=bookmarks.filter(v=>v!==u);else if(bookmarks.length<MAX_BOOKMARKS)bookmarks.push(u);else{status('Bookmark limit reached.');return}render()};
+$('loadPreview').onclick=openNativePage;
+$('reload').onclick=openNativePage;
+$('share').onclick=async()=>{const u=url()||location.href;try{if(navigator.share){await navigator.share({title:displayName(u),url:u});return}if(navigator.clipboard){await navigator.clipboard.writeText(u);status('Website link copied.');return}}catch(e){if(e?.name==='AbortError')return}const root=show('Share website'),label=text('label','Copy this website link','field'),input=document.createElement('input');input.readOnly=true;input.value=u;label.append(input);root.append(label);input.focus();input.select()};
+matchMedia('(prefers-color-scheme:light)').addEventListener?.('change',applyTheme);
+window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='l'){e.preventDefault();dismiss();$('address').focus();$('address').select()}});
+

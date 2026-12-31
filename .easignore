@@ -1,8 +1,0 @@
-.git/
-node_modules/
-.v42/
-**/.v42/
-**/.v42/**
-ios/certs/
-credentials.json
-*.sock

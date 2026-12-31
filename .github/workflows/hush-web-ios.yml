@@ -1,0 +1,29 @@
+name: HUSH Web Browser iPhone IPA
+on:
+  push:
+    branches: [build/hush-web-ios-v07]
+    paths:
+      - 'hush-web-ios/**'
+      - '.github/workflows/hush-web-ios.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build native HUSH Web IPA
+        run: bash hush-web-ios/build-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HUSH-Web-Browser-v0.7.1-iPhone-unsigned
+          path: hush-web-ios/dist/
+          if-no-files-found: error
+          retention-days: 7
