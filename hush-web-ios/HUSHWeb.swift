@@ -32,6 +32,7 @@ func httpsURL(_ raw: String) -> URL? {
 final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var shell: WKWebView!
     private let vpnButton = UIButton(type: .system)
+    private let proxyButton = UIButton(type: .system)
     private var homeURL: URL!
     private var temporaryStores: [String: WKWebsiteDataStore] = [:]
     override func viewDidLoad() {
@@ -57,7 +58,19 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         vpnButton.addTarget(self, action: #selector(openVPN), for: .touchUpInside)
         vpnButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(vpnButton)
+        var proxyConfig = UIButton.Configuration.tinted()
+        proxyConfig.title = "Proxy"
+        proxyConfig.image = UIImage(systemName: "network")
+        proxyConfig.imagePadding = 6
+        proxyButton.configuration = proxyConfig
+        proxyButton.accessibilityIdentifier = "HUSHProxyButton"
+        proxyButton.addTarget(self, action: #selector(openProxy), for: .touchUpInside)
+        proxyButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(proxyButton)
         NSLayoutConstraint.activate([
+            proxyButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            proxyButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            proxyButton.heightAnchor.constraint(equalToConstant: 44),
             vpnButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             vpnButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             vpnButton.heightAnchor.constraint(equalToConstant: 44),
@@ -70,6 +83,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         shell.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
     }
     @objc private func openVPN() { HushVPN.show(from: self) }
+    @objc private func openProxy() { present(UINavigationController(rootViewController: HushProxyPanel()), animated: true) }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url, url.isFileURL, url.standardizedFileURL.path == homeURL?.standardizedFileURL.path else {
             decisionHandler(.cancel); return
@@ -101,6 +115,10 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
             store = temporaryStores[id] ?? .nonPersistent()
             temporaryStores[id] = store
         } else { store = .default() }
+        do { try HushProxyStore.apply(to: store) } catch {
+            let a = UIAlertController(title:"Proxy unavailable",message:"HUSH will not open a direct connection while proxy mode is enabled. Return to Proxy Settings to repair or explicitly disable it.",preferredStyle:.alert)
+            a.addAction(UIAlertAction(title:"OK",style:.default)); present(a,animated:true); return
+        }
         let browser = HushPage(initial: url, temporary: temporary, store: store)
         browser.finished = { [weak self] last in
             guard let last = last, let data = try? JSONSerialization.data(withJSONObject: [last.absoluteString]),
@@ -112,6 +130,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
     }
 #if HUSH_SMOKE_TEST
     private var hasSmokeRun = false
+    private var proxyProbe: WKWebView?
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !hasSmokeRun else { return }; hasSmokeRun = true
         let script = """
@@ -168,6 +187,24 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                     guard self.vpnButton.configuration?.title == "VPN", vpnPreview.title == "HUSH VPN" else { report(["ok":false,"error":"VPN controls not present"]); return }
                     results["vpnControlsRendered"] = true
                     results["vpnTunnelTested"] = false
+                    let proxyPanel = HushProxyPanel(); proxyPanel.loadViewIfNeeded()
+                    guard self.proxyButton.configuration?.title == "Proxy", proxyPanel.title == "Proxy Settings" else { report(["ok":false,"error":"Proxy UI missing"]); return }
+                    results["proxyControlsRendered"] = true
+                    if #available(iOS 17.0,*) {
+                        let fixture = HushProxySettings(method:.http,host:"127.0.0.1",port:18765,username:"",password:"")
+                        let proxy = try HushProxyStore.configuration(fixture)
+                        guard !proxy.allowFailover else { report(["ok":false,"error":"Proxy allows direct fallback"]); return }
+                        let socks = try HushProxyStore.configuration(HushProxySettings(method:.socks,host:"127.0.0.1",port:18765,username:"test",password:"test"))
+                        guard !socks.allowFailover else { report(["ok":false,"error":"SOCKS allows direct fallback"]); return }
+                        let store = WKWebsiteDataStore.nonPersistent()
+                        store.proxyConfigurations = [proxy]
+                        let settings = WKWebViewConfiguration(); settings.websiteDataStore = store
+                        let probe = WKWebView(frame:.zero,configuration:settings)
+                        self.proxyProbe = probe
+                        probe.load(URLRequest(url:URL(string:"https://hush-proxy-test.invalid/")!))
+                        results["proxyConfiguration"] = store.proxyConfigurations.count == 1
+                        results["proxyFailoverBlocked"] = true
+                    }
                     WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"HUSH-smoke-rules-v08",encodedContentRuleList:rules) { rule, error in
                         DispatchQueue.main.async {
                             guard rule != nil else { report(["ok":false,"error":error?.localizedDescription ?? "Rule compile failed"]); return }

@@ -113,7 +113,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         } else { protectionOn = false; status("Tracker protection unavailable"); go(initial) }
     }
 
-    private func status(_ text: String) { statusLabel.text = text }
+    private func status(_ text: String) { statusLabel.text = HushProxyStore.enabled ? "Proxy configured · " + text : text }
     private func go(_ url: URL) {
         let target = protectionOn ? HushPolicy.clean(url) : url
         guard !protectionOn || !HushPolicy.isTracker(target) else { status("Known tracker blocked"); return }
