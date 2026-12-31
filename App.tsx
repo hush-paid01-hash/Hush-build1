@@ -8,6 +8,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import WebView from './HushWebView';
+import { HUSH_ORIGIN_WHITELIST, allowsInHush, safeWebUrl, resolveBrowserInput } from './lib/browserNavigation';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { supabase } from './lib/supabase';
 import type { Session } from '@supabase/supabase-js';
@@ -17,19 +18,22 @@ const STORE = { theme:'hush.theme.v1', bookmarks:'hush.bookmarks.v1', history:'h
 const shortcutImages:Record<string,any> = {Instagram:require('./assets/social/instagram.png'),YouTube:require('./assets/social/youtube.png'),TikTok:require('./assets/social/tiktok.png'),Facebook:require('./assets/social/facebook.png'),WhatsApp:require('./assets/social/whatsapp.png'),X:require('./assets/social/x.png'),Snapchat:require('./assets/social/snapchat.png'),Reddit:require('./assets/social/reddit.png'),LinkedIn:require('./assets/social/linkedin.png'),Telegram:require('./assets/social/telegram.png'),Pinterest:require('./assets/social/pinterest.png'),Threads:require('./assets/social/threads.png'),Discord:require('./assets/social/discord.png')};
 const shortcuts = [
  {name:'HUSH Website',mark:'H',url:'https://paidhush.website',color:'#73E0D0'},
- {name:'Instagram',mark:'◎',url:'https://instagram.com',color:'#E58AB5'},
- {name:'YouTube',mark:'▶',url:'https://youtube.com',color:'#FF7777'},
- {name:'TikTok',mark:'♪',url:'https://tiktok.com',color:'#80DCD7'},
- {name:'Facebook',mark:'f',url:'https://facebook.com',color:'#83A9FF'},
+ {name:'Instagram',mark:'◎',url:'https://www.instagram.com/',color:'#E58AB5'},
+ {name:'YouTube',mark:'▶',url:'https://www.youtube.com/',color:'#FF7777'},
+ {name:'TikTok',mark:'♪',url:'https://www.tiktok.com/',color:'#80DCD7'},
+ {name:'Facebook',mark:'f',url:'https://www.facebook.com/',color:'#83A9FF'},
  {name:'WhatsApp',mark:'◉',url:'https://web.whatsapp.com',color:'#55D98A'},
  {name:'X',mark:'𝕏',url:'https://x.com',color:'#FFFFFF'},
- {name:'Snapchat',mark:'👻',url:'https://snapchat.com',color:'#F4E85A'},
- {name:'Reddit',mark:'●',url:'https://reddit.com',color:'#FF805C'},
- {name:'LinkedIn',mark:'in',url:'https://linkedin.com',color:'#70B8FF'},
+ {name:'Snapchat',mark:'👻',url:'https://web.snapchat.com/',color:'#F4E85A'},
+ {name:'Reddit',mark:'●',url:'https://www.reddit.com/',color:'#FF805C'},
+ {name:'LinkedIn',mark:'in',url:'https://www.linkedin.com/',color:'#70B8FF'},
  {name:'Telegram',mark:'➤',url:'https://web.telegram.org',color:'#69C8F0'},
- {name:'Pinterest',mark:'P',url:'https://pinterest.com',color:'#FF6B83'},
- {name:'Threads',mark:'@',url:'https://threads.net',color:'#E7E7EF'},
- {name:'Discord',mark:'◒',url:'https://discord.com/app',color:'#9C9EFF'}
+ {name:'Pinterest',mark:'P',url:'https://www.pinterest.com/',color:'#FF6B83'},
+ {name:'Threads',mark:'@',url:'https://www.threads.com/',color:'#E7E7EF'},
+ {name:'Discord',mark:'◒',url:'https://discord.com/app',color:'#9C9EFF'},
+ {name:'Twitch',mark:'T',url:'https://www.twitch.tv/',color:'#9146FF'},
+ {name:'Bluesky',mark:'B',url:'https://bsky.app/',color:'#1185FE'},
+ {name:'Tumblr',mark:'t',url:'https://www.tumblr.com/',color:'#A4B9D1'}
 ];
 type Tab = {id:number;title:string;url:string};
 type Entry = {title:string;url:string;visitedAt:number};
@@ -259,8 +263,15 @@ export default function App() {
    return blocked.some(domain=>host===domain||host.endsWith('.'+domain));
   } catch { return false; }
  };
- const requestAllowed = (request:any) => !protectionEnabled || !blockedHost(request.url||'');
- const blockerScript = `(function(){if(window.__hushFilterInstalled)return;window.__hushFilterInstalled=true;var domains=['doubleclick.net','googlesyndication.com','googleadservices.com','adservice.google.com','adnxs.com','taboola.com','outbrain.com','scorecardresearch.com','zedo.com','adform.net','amazon-adsystem.com','criteo.com','hotjar.com','segment.io','mixpanel.com','connect.facebook.net'];function blocked(u){try{var h=new URL(u,location.href).hostname.toLowerCase().replace(/^www\./,'');var hit=domains.some(function(d){return h===d||h.endsWith('.'+d)});if(hit&&window.ReactNativeWebView){window.ReactNativeWebView.postMessage(JSON.stringify({type:'HUSH_BLOCKED'}))}return hit}catch(e){return false}}var f=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:input&&input.url;if(blocked(u)){return Promise.resolve(new Response('',{status:204,statusText:'Blocked by HUSH'}))}return f.apply(this,arguments)};var x=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){if(blocked(u)){this.__hushBlocked=true}return x.apply(this,arguments)};var send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){if(this.__hushBlocked){try{this.abort()}catch(e){};return}return send.apply(this,arguments)};if(navigator.sendBeacon){var b=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return blocked(u)?true:b(u,d)}}function clean(root){if(!root||!root.querySelectorAll)return;root.querySelectorAll('iframe,script,img,source').forEach(function(el){var u=el.src||el.getAttribute('src')||'';if(u&&blocked(u))el.remove()});root.querySelectorAll('[id],[class]').forEach(function(el){var t=((el.id||'')+' '+(typeof el.className==='string'?el.className:'')).toLowerCase();if(/(^|[ _-])(advertisement|ad-slot|adsbygoogle|sponsored-content|taboola|outbrain)([ _-]|$)/.test(t))el.remove()})}clean(document);new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(clean)})}).observe(document.documentElement,{childList:true,subtree:true});})();true;`;
+ const requestAllowed = (request:{url:string}) =>
+  allowsInHush(request.url) && (!protectionEnabled || !blockedHost(request.url));
+ const openWindowInHush = ({nativeEvent}:{nativeEvent:{targetUrl:string}}) => {
+  const target = safeWebUrl(nativeEvent.targetUrl);
+  if (!target || !requestAllowed({url:target})) return;
+  // A normal target=_blank link opens inside HUSH, not Safari or another app.
+  navigate(target);
+ };
+ const blockerScript = `(function(){if(window.__hushFilterInstalled)return;window.__hushFilterInstalled=true;var domains=['doubleclick.net','googlesyndication.com','googleadservices.com','adservice.google.com','adnxs.com','taboola.com','outbrain.com','scorecardresearch.com','zedo.com','adform.net','amazon-adsystem.com','criteo.com','hotjar.com','segment.io','mixpanel.com','connect.facebook.net'];function blocked(u){try{var h=new URL(u,location.href).hostname.toLowerCase().replace(/^www\./,'');var hit=domains.some(function(d){return h===d||h.endsWith('.'+d)});if(hit&&window.ReactNativeWebView){window.ReactNativeWebView.postMessage(JSON.stringify({type:'HUSH_BLOCKED'}))}return hit}catch(e){return false}}var f=window.fetch;window.fetch=function(input,init){var u=typeof input==='string'?input:input&&input.url;if(blocked(u)){return Promise.resolve(new Response(null,{status:204,statusText:'Blocked by HUSH'}))}return f.apply(this,arguments)};var x=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){if(blocked(u)){this.__hushBlocked=true}return x.apply(this,arguments)};var send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){if(this.__hushBlocked){try{this.abort()}catch(e){};return}return send.apply(this,arguments)};if(navigator.sendBeacon){var b=navigator.sendBeacon.bind(navigator);navigator.sendBeacon=function(u,d){return blocked(u)?true:b(u,d)}}function clean(root){if(!root||!root.querySelectorAll)return;root.querySelectorAll('iframe,script,img,source').forEach(function(el){var u=el.src||el.getAttribute('src')||'';if(u&&blocked(u))el.remove()});root.querySelectorAll('[id],[class]').forEach(function(el){var t=((el.id||'')+' '+(typeof el.className==='string'?el.className:'')).toLowerCase();if(/(^|[ _-])(advertisement|ad-slot|adsbygoogle|sponsored-content|taboola|outbrain)([ _-]|$)/.test(t))el.remove()})}clean(document);new MutationObserver(function(ms){ms.forEach(function(m){m.addedNodes.forEach(clean)})}).observe(document.documentElement,{childList:true,subtree:true});})();true;`;
 
  const openQrScanner = async () => {
   setQrLocked(false);
@@ -280,9 +291,9 @@ export default function App() {
  const navigate = (value:string) => {
   const input = value.trim();
   if (!input) return;
-  const isUrl = input.includes(".") && !input.includes(" ");
-  const url = isUrl ? (input.startsWith('http') ? input : 'https://'+input) : 'https://www.google.com/search?q='+encodeURIComponent(input);
-  const title = isUrl ? input : input;
+  const url = resolveBrowserInput(input);
+  if (!url || !requestAllowed({url})) { Alert.alert('Link blocked','HUSH only opens supported web addresses. External app links are disabled.');return; }
+  const title = input;
   setCurrentUrl(url); setAddress(url);
   setTabs(old => old.some(t=>t.id===activeId) ? old.map(t=>t.id===activeId?{...t,title,url}:t) : [...old,{id:activeId,title,url}]);
   if (!privateMode) setHistory(old => [{title,url,visitedAt:Date.now()},...old.filter(x=>x.url!==url)].slice(0,100));
@@ -297,6 +308,7 @@ export default function App() {
   setPage('BROWSER');
  };
  const updatePage = (state:any) => {
+  if (!safeWebUrl(state.url)) return;
   setCanBack(state.canGoBack); setCanForward(state.canGoForward);
   setAddress(state.url); setCurrentUrl(state.url);
   setTabs(old=>old.map(t=>t.id===activeId?{...t,url:state.url,title:state.title||t.title}:t));
@@ -347,7 +359,7 @@ export default function App() {
    <View style={s.hero}><Text style={s.eyebrow}>WELCOME TO HUSH BROWSER</Text><Text style={s.heroTitle}>Browse freely.</Text><Text style={s.heroSecond}>Stay in control.</Text><Text style={s.sub}>A smarter, calmer way to explore everything online.</Text><View style={s.heroDivider}/><Text style={s.hint}>YOUR SPACE. YOUR PACE. YOUR WEB.</Text></View>
    <View style={s.search}><Text style={s.searchIcon}>⌕</Text><TextInput value={query} onChangeText={setQuery} onSubmitEditing={()=>navigate(query)} placeholder="Search or enter a website" placeholderTextColor={C.muted} style={s.input} returnKeyType="go" autoCapitalize="none" autoCorrect={false}/><Pressable onPress={()=>navigate(query)} style={s.go}><Text style={s.goText}>↗</Text></Pressable></View>
    <View style={s.sectionHead}><View><Text style={[s.sectionTitle,lightTheme&&{color:'#202535'}]}>Your corners</Text><Text style={[s.sectionSub,lightTheme&&{color:'#687184'}]}>The places you visit most</Text></View><Text style={s.edit}>QUICK LINKS</Text></View>
-   <View style={s.shortcuts}>{shortcuts.map(item=><Pressable key={item.name} onPress={()=>navigate(item.url)} style={s.shortcut}><View style={[s.shortcutIcon,{borderColor:item.color+'66'}]}>{shortcutImages[item.name]?<HushImage source={shortcutImages[item.name]} style={{width:48,height:48,borderRadius:17}} resizeMode='contain'/>:<HushImage source={require('./assets/icon.png')} style={{width:48,height:48,borderRadius:17}} resizeMode='contain'/>}</View><Text style={s.shortcutName}>{item.name}</Text></Pressable>)}</View>
+   <View style={s.shortcuts}>{shortcuts.map(item=><Pressable key={item.name} onPress={()=>navigate(item.url)} style={s.shortcut}><View style={[s.shortcutIcon,{borderColor:item.color+'66'}]}>{shortcutImages[item.name]?<HushImage source={shortcutImages[item.name]} style={{width:48,height:48,borderRadius:17}} resizeMode='contain'/>:<Text style={{color:item.color,fontWeight:'900',fontSize:25}}>{item.mark}</Text>}</View><Text style={s.shortcutName}>{item.name}</Text></Pressable>)}</View>
    <View style={s.aiCard}><View style={s.aiRow}><View style={s.aiIcon}><Text style={{color:C.violet,fontSize:22}}>✳</Text></View><View style={{flex:1}}><Text style={s.aiLabel}>HUSH INTELLIGENCE</Text><Text style={s.aiTitle}>A little help goes a long way.</Text></View><Text style={{color:C.violet,fontSize:22}}>↗</Text></View><Text style={s.aiDesc}>Ask questions, understand pages and make the most of what you find online.</Text><Pressable onPress={()=>Alert.alert('HUSH AI','The AI assistant is planned for a later build stage.')} style={s.aiButton}><Text style={s.aiButtonText}>MEET YOUR AI ASSISTANT  →</Text></Pressable></View>
    <View style={s.sectionHead}><View><Text style={[s.sectionTitle,lightTheme&&{color:'#202535'}]}>Recently explored</Text><Text style={[s.sectionSub,lightTheme&&{color:'#687184'}]}>{privateMode?'Private activity is not saved':'Your recent browsing'}</Text></View><Pressable onPress={()=>{setSavedView('HISTORY');setPage('SAVED');}}><Text style={s.edit}>VIEW ALL</Text></Pressable></View>
    {privateMode?<Text style={s.privateNotice}>◉  Private mode is on. New activity is not added to history.</Text>:history.slice(0,4).map((item,i)=><Pressable key={item.url+i} onPress={()=>openEntry(item)}><Text style={s.recent}>↗     {item.title}</Text></Pressable>)}
@@ -357,7 +369,7 @@ export default function App() {
   {page==='BROWSER' && <View style={[s.browser,{backgroundColor:lightTheme?'#F4F6FB':'#09090D'}]}>
    {!fullScreen && <View style={[s.chromeTop,lightTheme&&{backgroundColor:'#FFFFFF',borderColor:'#E1E5EE'}]}><View style={[s.chromeOmni,lightTheme&&{backgroundColor:'#EEF1F7'}]}><Text style={s.secureMark}>◈</Text><TextInput value={address} onChangeText={setAddress} onSubmitEditing={()=>navigate(address)} style={s.addressInput} placeholder="Search or type URL" placeholderTextColor="#9B9BA6" autoCapitalize="none" autoCorrect={false} returnKeyType="go" selectTextOnFocus/><Pressable onPress={toggleBookmark}><Text style={s.chromeAction}>{isBookmarked?'★':'☆'}</Text></Pressable></View><Pressable onPress={()=>Alert.alert('HUSH browser menu','Choose a browser action',[{text:'New tab',onPress:newTab},{text:'Find on page',onPress:()=>{setFindOpen(true);setFindText('');setFindCount(0);}},{text:'Share page',onPress:shareCurrentPage},{text:fullScreen?'Exit full screen':'Full screen',onPress:()=>setFullScreen(v=>!v)},{text:'Reload',onPress:()=>web.current?.reload()},{text:'Downloads',onPress:()=>setPage('DOWNLOADS')},{text:'Cancel',style:'cancel'}])}><Text style={s.chromeMenu}>⋮</Text></Pressable></View>}
    {!fullScreen && findOpen&&<View style={s.findBar}><TextInput value={findText} onChangeText={v=>{setFindText(v);runFind(v);}} placeholder="Find on this page" placeholderTextColor={C.muted} style={s.findInput} autoCapitalize="none" autoCorrect={false} returnKeyType="search"/><Text style={s.findCount}>{findCount?findIndex+'/'+findCount:'0 matches'}</Text><Pressable onPress={()=>moveFind(-1)}><Text style={s.findAction}>↑</Text></Pressable><Pressable onPress={()=>moveFind(1)}><Text style={s.findAction}>↓</Text></Pressable><Pressable onPress={closeFind}><Text style={s.findAction}>×</Text></Pressable></View>}
-   {currentUrl?<WebView key={activeId} ref={web} source={{uri:currentUrl}} style={s.webview} incognito={privateMode} cacheEnabled={!privateMode} sharedCookiesEnabled={!privateMode} javaScriptEnabled domStorageEnabled injectedJavaScriptBeforeContentLoaded={protectionEnabled?blockerScript:undefined} injectedJavaScript={autofillScript+pageTextScript} onMessage={handleWebMessage} onShouldStartLoadWithRequest={requestAllowed} onNavigationStateChange={updatePage} onFileDownload={({nativeEvent})=>downloadFile(nativeEvent.downloadUrl)} onError={()=>Alert.alert('Page error','This page could not be loaded. Check your connection.')}/>:<View style={s.empty}><Text style={[s.sectionTitle,lightTheme&&{color:'#202535'}]}>A fresh page</Text><Text style={[s.sectionSub,lightTheme&&{color:'#687184'}]}>Enter a website or search above.</Text></View>}
+   {currentUrl&&safeWebUrl(currentUrl)?<WebView key={activeId} ref={web} source={{uri:currentUrl}} style={s.webview} incognito={privateMode} cacheEnabled={!privateMode} sharedCookiesEnabled={!privateMode} javaScriptEnabled domStorageEnabled injectedJavaScriptBeforeContentLoaded={protectionEnabled?blockerScript:undefined} injectedJavaScript={autofillScript+pageTextScript} onMessage={handleWebMessage} originWhitelist={HUSH_ORIGIN_WHITELIST} onOpenWindow={openWindowInHush} onShouldStartLoadWithRequest={requestAllowed} onNavigationStateChange={updatePage} onFileDownload={({nativeEvent})=>downloadFile(nativeEvent.downloadUrl)} onError={()=>Alert.alert('Page error','This website could not be loaded inside HUSH. Check your connection or try its web address again.')}/>:<View style={s.empty}><Text style={[s.sectionTitle,lightTheme&&{color:'#202535'}]}>A fresh page</Text><Text style={[s.sectionSub,lightTheme&&{color:'#687184'}]}>Enter a website or search above.</Text></View>}
    {fullScreen && <Pressable onPress={()=>setFullScreen(false)} style={s.fullScreenExit}><Text style={s.fullScreenExitText}>×  EXIT FULL SCREEN</Text></Pressable>}
    {!fullScreen && <View style={[s.browserTools,lightTheme&&{backgroundColor:'#FFFFFF',borderColor:'#E1E5EE'}]}><Pressable onPress={()=>web.current?.goBack()} disabled={!canBack}><Text style={[s.chromeBottomIcon,!canBack&&s.disabled]}>‹</Text></Pressable><Pressable onPress={()=>web.current?.goForward()} disabled={!canForward}><Text style={[s.chromeBottomIcon,!canForward&&s.disabled]}>›</Text></Pressable><Pressable onPress={()=>setPage('HOME')}><Text style={s.chromeBottomIcon}>⌂</Text></Pressable><Pressable onPress={()=>changePageText(-10)}><Text style={s.chromeZoom}>A−</Text></Pressable><Pressable onPress={()=>changePageText(10)}><Text style={s.chromeZoom}>A+</Text></Pressable><Pressable onPress={()=>setPage('TABS')}><Text style={s.chromeTabCount}>{tabs.length}</Text></Pressable><Pressable onPress={()=>setFullScreen(true)}><Text style={s.chromeBottomIcon}>⛶</Text></Pressable></View>}
   </View>}
