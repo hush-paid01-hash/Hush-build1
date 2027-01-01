@@ -162,6 +162,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !hasSmokeRun else { return }; hasSmokeRun = true
         let script = """
+        try {
         const wait = async fn => {for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,100))}throw Error('UI timeout')};
         if(!window.isSecureContext || !crypto.subtle) throw Error('No WebCrypto secure context');
         localStorage.setItem('hush-smoke-check','ok');
@@ -242,6 +243,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         const social=document.getElementById('social').childElementCount;
         if(social!==16)throw Error('Incorrect directory');
         return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,backupRestoreVerified:true,backupMergeVerified:true,wrongPassphraseRejected:true,cancelledRestorePreservedData:true,bookmarkSortVerified:true,duplicateTabVerified:true,version:document.querySelector('.brand small').textContent});
+        } catch(e) {return JSON.stringify({ok:false,error:String(e),stack:String(e?.stack||'')});}
         """
         shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self else { return }
@@ -256,6 +258,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                       var results = (try? JSONSerialization.jsonObject(with: bytes)) as? [String:Any] else {
                     report(["ok":false,"error":"Bad JavaScript smoke result"]); return
                 }
+                guard results["ok"] as? Bool == true else { report(results); return }
                 let shot = UIGraphicsImageRenderer(size: self.view.bounds.size).image { _ in
                     self.view.drawHierarchy(in: self.view.bounds, afterScreenUpdates: true)
                 }

@@ -146,29 +146,30 @@ function beginRestore(mode){
  restoreDialog.showModal();
 }
 $('restoreFirst').onclick=()=>beginRestore('fresh');
-$('restoreCancel').onclick=()=>{if(!restoreBusy)restoreDialog.close()};
+$('restoreCancel').onclick=()=>{if(!restoreBusy){resetRestoreForm();restoreMode=null;restoreDialog.close()}};
 restoreDialog.addEventListener('cancel',e=>{if(restoreBusy)e.preventDefault()});
-restoreDialog.addEventListener('close',()=>{resetRestoreForm();restoreMode=null});
+restoreDialog.addEventListener('close',()=>{if(!restoreDialog.open){resetRestoreForm();restoreMode=null}});
 $('restoreFile').onchange=restorePreviewReset;
 $('restorePassword').oninput=restorePreviewReset;
 $('restoreForm').onsubmit=async e=>{
  e.preventDefault();if(restoreBusy||!restoreMode)return;
  restorePreviewReset();$('restoreError').textContent='';
- const file=$('restoreFile').files?.[0],pass=$('restorePassword').value;
+ const mode=restoreMode,file=$('restoreFile').files?.[0],pass=$('restorePassword').value;
  if(!file||file.size>MAX_BACKUP_BYTES||!pass){$('restoreError').textContent='Choose a HUSH backup under 5 MB and enter its original passphrase.';return}
  setRestoreBusy(true);
  try{
   const decoded=await readBackup(await file.text(),pass);
   let proposed=decoded.state,baseState=null,baseVault=null;
-  if(restoreMode==='merge'){
+  if(mode==='merge'){
    await saveChain;if(storageProblem||!key||localStorage.getItem(KEY)!==baseline)throw Error('Current session cannot be safely merged.');
    baseState=JSON.stringify(snapshot());baseVault=baseline;proposed=mergeBackup(JSON.parse(baseState),decoded.state);
   }
   // Decrypted content remains in memory only until review or cancellation.
-  restoreCandidate={state:proposed,baseState,baseVault,key:restoreMode==='fresh'?decoded.key:key,salt:restoreMode==='fresh'?decoded.salt:salt,mode:restoreMode};
+  if(!restoreDialog.open||restoreMode!==mode)throw Error('Restore closed');
+  restoreCandidate={state:proposed,baseState,baseVault,key:mode==='fresh'?decoded.key:key,salt:mode==='fresh'?decoded.salt:salt,mode};
   const c=summary(decoded.state),p=summary(proposed);
-  $('restorePreview').textContent='Backup contains '+c.bookmarks+' bookmarks, '+c.favorites+' favorites, '+c.tabs+' tabs and '+c.recent+' history entries. '+(restoreMode==='merge'?'After merging: '+p.bookmarks+' bookmarks, '+p.favorites+' favorites, '+p.tabs+' tabs and '+p.recent+' history entries. Existing items stay.':'Ready to restore. Your original passphrase will still be required.');
-  $('restoreCommit').textContent=restoreMode==='merge'?'Merge saved browsing data':'Restore and unlock HUSH';$('restoreCommit').hidden=false;
+  $('restorePreview').textContent='Backup contains '+c.bookmarks+' bookmarks, '+c.favorites+' favorites, '+c.tabs+' tabs and '+c.recent+' history entries. '+(mode==='merge'?'After merging: '+p.bookmarks+' bookmarks, '+p.favorites+' favorites, '+p.tabs+' tabs and '+p.recent+' history entries. Existing items stay.':'Ready to restore. Your original passphrase will still be required.');
+  $('restoreCommit').textContent=mode==='merge'?'Merge saved browsing data':'Restore and unlock HUSH';$('restoreCommit').hidden=false;
  }catch{$('restoreError').textContent='Could not read or merge this backup. Check the passphrase, file format and available item limits. Nothing was changed.'}
  finally{$('restorePassword').value='';setRestoreBusy(false)}
 };
@@ -183,7 +184,7 @@ $('restoreCommit').onclick=async()=>{
   if(!unchanged())throw Error('Data changed');
   localStorage.setItem(KEY,encrypted); // Atomic write; no remove/clear or unencrypted storage.
   key=candidate.key;salt=candidate.salt;baseline=encrypted;savedVault=encrypted;lastSnapshot=JSON.stringify(state);
-  restoreDialog.close();openBrowser(lastSnapshot);
+  resetRestoreForm();restoreMode=null;restoreDialog.close();openBrowser(lastSnapshot);
   status(mode==='fresh'?'Encrypted backup restored.':'Encrypted backup merged. Existing data was kept.');
  }catch{$('restoreError').textContent='Could not save the restored session. No data was intentionally replaced. Reopen HUSH and try again.'}
  finally{setRestoreBusy(false)}
