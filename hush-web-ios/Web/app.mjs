@@ -2,7 +2,11 @@ import {socialPlatforms,address,resolveInput,visit,move,tab,restore,persistentSt
 import {svg,icon,brandMarkup} from './icons.mjs';
 import {KEY,LEGACY,derive,seal,unseal,newSalt,cleanTracking,isTracker} from './privacy.mjs';
 import {readBackup,mergeBackup,summary,duplicateTab,MAX_BACKUP_BYTES} from './backup.mjs';
+import {APPEARANCE_KEY,UI_SIZES,WEB_SIZES,UI_FONTS,WEB_FONTS,defaultAppearance,decodeAppearance,normalizeAppearance} from './appearance.mjs';
 const $=id=>document.getElementById(id);
+let appearance=defaultAppearance();try{appearance=decodeAppearance(localStorage.getItem(APPEARANCE_KEY))}catch{}
+function applyAppearance(){document.documentElement.dataset.uiSize=String(appearance.uiSize);document.documentElement.dataset.uiFont=appearance.uiFont}
+applyAppearance();
 document.querySelectorAll('[data-icon]').forEach(e=>icon(e,e.dataset.icon));
 let {tabs,active,bookmarks,theme,recent,favorites,closed,engine,saveHistory,allowExternal}=restore(null);
 let key=null,salt=null,baseline=null,saveChain=Promise.resolve(),guestMode=false,unlocked=false,lastSnapshot='',storageProblem=false;
@@ -102,7 +106,9 @@ function show(title){closeScreens();hideSuggestions();$('sheetTitle').textConten
 function closeTab(i){closeNativeSession(tabs[i]);closed=rememberClosed(closed,tabs[i]);tabs.splice(i,1);if(!tabs.length)tabs.push(tab());if(i<active)active--;active=Math.min(active,tabs.length-1);render()}
 function newTab(privateMode=false){if(tabs.length>=MAX_TABS){status('Close a tab before opening another.');return}tabs.push(tab(privateMode));active=tabs.length-1;dismiss();render()}
 function switchTab(i){active=i;dismiss();render();openNativePage()}
-function openNativePage(){const u=url();if(u&&!isTracker(u))window.webkit?.messageHandlers?.hushBrowse?.postMessage({url:cleanTracking(u).url,temporary:guestMode||cur().private,id:sessionId(cur())})}
+function saveAppearance(next){appearance=normalizeAppearance(next);applyAppearance();if(!guestMode&&!cur().private){try{localStorage.setItem(APPEARANCE_KEY,JSON.stringify(appearance))}catch{status('Appearance could not be saved.')}}}
+window.hushNativeTypography=(size,font)=>{if(unlocked&&!guestMode&&!cur().private)saveAppearance({...appearance,webSize:size,webFont:font})};
+function openNativePage(){const u=url();if(u&&!isTracker(u))window.webkit?.messageHandlers?.hushBrowse?.postMessage({url:cleanTracking(u).url,temporary:guestMode||cur().private,id:sessionId(cur()),textSize:appearance.webSize,font:appearance.webFont})}
 window.hushNativeClosed=function(u){const t=address(u);if(t&&!isTracker(t)&&t!==url()){visit(cur(),cleanTracking(t).url);recent=recordRecent(recent,cleanTracking(t).url,cur().private,saveHistory);render()}};
 window.hushNativeBookmark=function(raw){
  const u=address(raw);if(!unlocked||guestMode||cur().private||!u||isTracker(u))return 'Bookmark unavailable in temporary browsing';
@@ -294,13 +300,24 @@ function settingGroup(root,title,children){
 }
 function openSettings(){
  const root=showScreen('settings');root.replaceChildren();
- const themeLabel=text('label','Appearance','field'),themeSelect=document.createElement('select');
+ const themeLabel=text('label','Theme','field'),themeSelect=document.createElement('select');
  for(const t of ['light','dark','system']){const opt=text('option',t[0].toUpperCase()+t.slice(1));opt.value=t;themeSelect.append(opt)}
  themeSelect.value=theme;themeSelect.onchange=()=>{theme=themeSelect.value;render()};themeLabel.append(themeSelect);
  const engineLabel=text('label','Search engine','field'),select=document.createElement('select');
  for(const [key,label] of [['duckduckgo','DuckDuckGo'],['google','Google'],['bing','Bing']]){const opt=text('option',label);opt.value=key;select.append(opt)}
  select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
- settingGroup(root,'General',[themeLabel,engineLabel,button('Manage favorites',manageFavorites,'secondary','star')]);
+ const disabled=guestMode||cur().private;
+ const preview=text('p','Aa · The quick brown fox jumps over the lazy dog.','typePreview');
+ const updatePreview=()=>{preview.textContent='Aa · '+appearance.uiSize+'% · The quick brown fox jumps over the lazy dog.'};
+ const selectAppearance=(id,label,options,field,numeric=false)=>{
+  const lab=text('label',label,'field'),picker=document.createElement('select');picker.id=id;
+  for(const [value,name] of options){const opt=text('option',name);opt.value=String(value);picker.append(opt)}
+  picker.value=String(appearance[field]);picker.disabled=disabled;
+  picker.onchange=()=>{saveAppearance({...appearance,[field]:numeric?Number(picker.value):picker.value});updatePreview()};lab.append(picker);return lab;
+ };
+ const resetStyle=button('Reset text and fonts',()=>{saveAppearance(defaultAppearance());openSettings()},'secondary');resetStyle.disabled=disabled;updatePreview();
+ settingGroup(root,'Appearance',[themeLabel,selectAppearance('uiTextSize','HUSH text size',UI_SIZES.map(v=>[v,v+'%']),'uiSize',true),selectAppearance('uiFont','HUSH font',UI_FONTS,'uiFont'),preview,selectAppearance('webTextSize','Website text size',WEB_SIZES.map(v=>[v,v+'%']),'webSize',true),selectAppearance('webFont','Website font',WEB_FONTS,'webFont'),resetStyle,text('p','Website styling adjusts readable text without zooming images. Some sites use custom rendering; Page tools lets you adjust text or zoom while browsing.','sheetNote')]);
+ settingGroup(root,'General',[engineLabel,button('Manage favorites',manageFavorites,'secondary','star')]);
  const backupAction=button('Export encrypted backup',backupCurrent,'secondary','share');backupAction.disabled=guestMode||cur().private;
  const restoreAction=button('Restore encrypted backup',()=>beginRestore('merge'),'secondary','lock');restoreAction.disabled=guestMode||tabs.some(t=>t.private); 
  const lock=button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock');
@@ -324,7 +341,7 @@ function openSettings(){
   toggle,text('p','This controls History, not open tabs. Manage or clear visited websites on the separate History screen.','sheetNote'),
   button('Clear open tabs and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger')
  ]);
- settingGroup(root,'About',[text('p','HUSH Web Browser v0.9.6 · iPhone','sheetNote'),text('p','Your browser data is stored on this device.','sheetNote')]);
+ settingGroup(root,'About',[text('p','HUSH Web Browser v0.9.7 · iPhone','sheetNote'),text('p','Your browser data is stored on this device.','sheetNote')]);
 }
 window.hushOpenPanel=function(name){if(!unlocked)return false;if(name==='bookmarks')openBookmarks();else if(name==='history')openHistory();else if(name==='settings')openSettings();else return false;return true};
 document.querySelectorAll('[data-close-screen]').forEach(b=>b.onclick=dismiss);

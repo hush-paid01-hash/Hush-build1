@@ -1,7 +1,7 @@
 name: HUSH Web Browser iPhone IPA
 on:
   push:
-    branches: [build/hush-web-ios-v096-restore]
+    branches: [build/hush-web-ios-v097-typography]
     paths:
       - 'hush-web-ios/**'
       - '.github/workflows/hush-web-ios.yml'
@@ -23,7 +23,7 @@ jobs:
         run: bash hush-web-ios/build-ipa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: HUSH-Web-Browser-v0.9.6-com.Fxqq.Ywo5Ds-VPN-Proxy-iPhone
+          name: HUSH-Web-Browser-v0.9.7-com.Fxqq.Ywo5Ds-VPN-Proxy-iPhone
           path: hush-web-ios/dist/
           if-no-files-found: error
           retention-days: 7
@@ -42,7 +42,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: HUSH-Web-v096-Restore-ios-smoke
+          name: HUSH-Web-v097-Typography-ios-smoke
           path: hush-web-ios/smoke/
           if-no-files-found: warn
           retention-days: 7

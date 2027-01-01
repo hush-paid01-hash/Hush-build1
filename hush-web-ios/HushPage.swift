@@ -1,6 +1,23 @@
 import UIKit
 import WebKit
 
+struct HushTypography {
+    static let sizes = [80,100,115,125,150,175,200]
+    static let fonts = [("original","Website default"),("system","System"),("sans","Sans Serif"),("serif","Serif"),("rounded","Rounded"),("mono","Monospace")]
+    var size: Int
+    var font: String
+    init(size: Int = 100, font: String = "original") {
+        self.size = Self.sizes.contains(size) ? size : 100
+        self.font = Self.fonts.contains(where: { $0.0 == font }) ? font : "original"
+    }
+    var command: String { "hushApplyTypography(" + String(size) + ",'" + font + "')" }
+    var fontLabel: String { Self.fonts.first(where: { $0.0 == font })?.1 ?? "Website default" }
+    static var source: String? {
+        guard let path = Bundle.main.url(forResource:"website-typography",withExtension:"js",subdirectory:"Web") else { return nil }
+        return try? String(contentsOf:path,encoding:.utf8)
+    }
+}
+
 final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, UITextFieldDelegate {
     let initial: URL
     let temporary: Bool
@@ -11,6 +28,9 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     private var pageTools: UIButton!
     private var findQuery = ""
     private var desktopMode = false
+    var typography = HushTypography()
+    var typographyChanged: ((HushTypography) -> Void)?
+    private let typographyWorld = WKContentWorld.world(name: "HUSH.Typography")
     private var page: WKWebView!
     private let address = UITextField()
     private let hostLabel = UILabel()
@@ -83,7 +103,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.userContentController.addUserScript(WKUserScript(source: Self.diagnosticScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: diagnosticWorld))
+        installScripts(config.userContentController)
         if HushProxyStore.enabled { configuredProxy = try? HushProxyStore.read() }
         page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self; page.uiDelegate = self
@@ -168,6 +188,58 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         } else { protectionOn = false; status("Tracker protection unavailable"); go(initial) }
     }
 
+    private func installScripts(_ controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source:Self.diagnosticScript,injectionTime:.atDocumentStart,forMainFrameOnly:true,in:diagnosticWorld))
+        if let source = HushTypography.source {
+            controller.addUserScript(WKUserScript(source:source + "\n" + typography.command,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:typographyWorld))
+        }
+    }
+    private func setTypography(_ value: HushTypography) {
+        typography = value
+        installScripts(page.configuration.userContentController)
+        page.evaluateJavaScript("typeof hushApplyTypography === 'function' ? " + typography.command + " : null",in:nil,in:typographyWorld) { [weak self] result in
+            if case .failure = result { self?.status("Text settings saved for upcoming pages") }
+            else { self?.status("Text size " + String(value.size) + "% · " + value.fontLabel) }
+        }
+        if !temporary { typographyChanged?(value) }
+    }
+    private func showTypography() {
+        let a = UIAlertController(title:"Text & fonts",message:"Change website text only. Some sites use custom fonts or rendering.",preferredStyle:.actionSheet)
+        a.addAction(UIAlertAction(title:"Text size · " + String(typography.size) + "%",style:.default){ [weak self] _ in self?.showTextSize() })
+        a.addAction(UIAlertAction(title:"Font · " + typography.fontLabel,style:.default){ [weak self] _ in self?.showFonts() })
+        a.addAction(UIAlertAction(title:"Reset to website default",style:.default){ [weak self] _ in self?.setTypography(HushTypography()) })
+        a.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        a.popoverPresentationController?.sourceView=pageTools
+        a.popoverPresentationController?.sourceRect=pageTools.bounds
+        present(a,animated:true)
+    }
+    private func showTextSize() {
+        let a = UIAlertController(title:"Website text size",message:"Current: " + String(typography.size) + "%",preferredStyle:.actionSheet)
+        for value in HushTypography.sizes {
+            a.addAction(UIAlertAction(title:String(value) + "%",style:.default){ [weak self] _ in
+                guard let self = self else { return }
+                self.setTypography(HushTypography(size:value,font:self.typography.font))
+            })
+        }
+        a.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        a.popoverPresentationController?.sourceView=pageTools
+        a.popoverPresentationController?.sourceRect=pageTools.bounds
+        present(a,animated:true)
+    }
+    private func showFonts() {
+        let a = UIAlertController(title:"Website font",message:"Current: " + typography.fontLabel,preferredStyle:.actionSheet)
+        for (key,label) in HushTypography.fonts {
+            a.addAction(UIAlertAction(title:label,style:.default){ [weak self] _ in
+                guard let self = self else { return }
+                self.setTypography(HushTypography(size:self.typography.size,font:key))
+            })
+        }
+        a.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        a.popoverPresentationController?.sourceView=pageTools
+        a.popoverPresentationController?.sourceRect=pageTools.bounds
+        present(a,animated:true)
+    }
     private func status(_ text: String) {
         statusLabel.text = (configuredProxy != nil ? "Proxy configured · " : "") + text + "\nTap for page diagnostics"
     }
@@ -278,6 +350,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     @objc private func showPageTools() {
         let sheet = UIAlertController(title:"Page tools", message:temporary ? "Temporary browser · Page changes stay in this view" : "Browse, organize and customize this page", preferredStyle:.actionSheet)
         sheet.addAction(UIAlertAction(title:"Find on page",style:.default) { [weak self] _ in self?.showFind() })
+        sheet.addAction(UIAlertAction(title:"Text & fonts",style:.default) { [weak self] _ in self?.showTypography() })
         sheet.addAction(UIAlertAction(title:"Page zoom · "+String(Int(page.pageZoom*100))+"%",style:.default) { [weak self] _ in self?.showZoom() })
         sheet.addAction(UIAlertAction(title:desktopMode ? "Request mobile website" : "Request desktop website",style:.default) { [weak self] _ in
             guard let self = self else { return }
@@ -344,6 +417,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         present(a,animated:true)
     }
 #if HUSH_SMOKE_TEST
+    var typographyInstalled: Bool { page.configuration.userContentController.userScripts.contains { $0.source.contains("hushApplyTypography") } }
     var pageToolsVerified: Bool {
         guard pageTools.accessibilityIdentifier == "HUSHPageTools" else { return false }
         setZoom(1.25)

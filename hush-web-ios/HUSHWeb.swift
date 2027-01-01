@@ -126,6 +126,11 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
             a.addAction(UIAlertAction(title:"OK",style:.default)); present(a,animated:true); return
         }
         let browser = HushPage(initial: url, temporary: temporary, store: store)
+        browser.typography = HushTypography(size:body["textSize"] as? Int ?? 100,font:body["font"] as? String ?? "original")
+        browser.typographyChanged = { [weak self] value in
+            guard !temporary else { return }
+            self?.shell.evaluateJavaScript("window.hushNativeTypography(" + String(value.size) + ",'" + value.font + "')",completionHandler:nil)
+        }
         browser.finished = { [weak self] last,panel in
             guard let data = try? JSONSerialization.data(withJSONObject:[last?.absoluteString ?? "",panel ?? ""]),
                   let argument = String(data:data,encoding:.utf8) else { return }
@@ -225,6 +230,20 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         by('openSettings').click();
         if(!opened('settings')||opened('bookmarks')||opened('history')||!by('settingsContent').textContent.includes('Connections')||!by('settingsContent').textContent.includes('Search engine'))throw Error('Settings screen not independent');
         if(!by('settingsContent').textContent.includes('2 bookmarks'))throw Error('Missing browsing-data summary');
+        const choose=(id,value)=>{by(id).value=value;by(id).dispatchEvent(new Event('change'))};
+        choose('uiTextSize','130');choose('uiFont','serif');choose('webTextSize','150');choose('webFont','mono');
+        const pref=JSON.parse(localStorage.getItem('hush-appearance-v1'));
+        const sample=document.querySelector('.typePreview'),sampleStyle=getComputedStyle(sample);
+        if(pref.uiSize!==130||pref.uiFont!=='serif'||pref.webSize!==150||pref.webFont!=='mono'||!sampleStyle.fontFamily.includes('Georgia')||parseFloat(sampleStyle.fontSize)<21)throw Error('Appearance settings failed');
+        choose('uiTextSize','100');choose('uiFont','system');
+        const fixtureText=document.createElement('p'),fixtureCode=document.createElement('code');
+        fixtureText.textContent='Readable fixture';fixtureCode.textContent='Code fixture';
+        fixtureText.style.fontSize='20px';fixtureCode.style.fontSize='20px';document.body.append(fixtureText,fixtureCode);
+        hushApplyTypography(150,'serif');
+        if(Math.abs(parseFloat(getComputedStyle(fixtureText).fontSize)-30)>0.01||!getComputedStyle(fixtureText).fontFamily.includes('Georgia')||getComputedStyle(fixtureCode).fontSize!=='20px')throw Error('Website typography failed');
+        hushApplyTypography(100,'original');
+        if(getComputedStyle(fixtureText).fontSize!=='20px'||fixtureText.style.getPropertyValue('font-family')!=='')throw Error('Typography reset failed');
+        fixtureText.remove();fixtureCode.remove();
         const restoreButton=Array.from(by('settingsContent').querySelectorAll('button')).find(b=>b.textContent.includes('Restore encrypted backup'));
         restoreButton.click();await wait(()=>by('restoreDialog').open);
         const more={...oldState,bookmarks:['https://second-bookmark.example/','https://restored-bookmark.example/']};
@@ -242,10 +261,10 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         if(document.querySelector('.screenPanel[open]'))throw Error('Panel failed to close');
         const social=document.getElementById('social').childElementCount;
         if(social!==16)throw Error('Incorrect directory');
-        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,backupRestoreVerified:true,backupMergeVerified:true,wrongPassphraseRejected:true,cancelledRestorePreservedData:true,bookmarkSortVerified:true,duplicateTabVerified:true,version:document.querySelector('.brand small').textContent});
+        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,backupRestoreVerified:true,backupMergeVerified:true,wrongPassphraseRejected:true,cancelledRestorePreservedData:true,bookmarkSortVerified:true,duplicateTabVerified:true,appearanceControlsVerified:true,websiteTypographyVerified:true,typographyResetVerified:true,version:document.querySelector('.brand small').textContent});
         } catch(e) {return JSON.stringify({ok:false,error:String(e),stack:String(e?.stack||'')});}
         """
-        shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
+        shell.callAsyncJavaScript((HushTypography.source ?? "") + "\n" + script, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self else { return }
             let dir = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
             func report(_ data: [String: Any]) {
@@ -317,6 +336,8 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                                     results["pageDiagnosticsInstalled"] = true
                                     guard browser.pageToolsVerified else { report(["ok":false,"error":"Page tools or zoom failed"]); return }
                                     results["pageToolsVerified"] = true
+                                    guard browser.typographyInstalled, browser.typography.size == 150, browser.typography.font == "mono" else { report(["ok":false,"error":"Typography bridge failed"]); return }
+                                    results["typographyBridgeVerified"] = true
                                     report(results)
                                 }
                             }
