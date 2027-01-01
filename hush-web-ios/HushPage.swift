@@ -6,6 +6,10 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     let temporary: Bool
     let dataStore: WKWebsiteDataStore
     var finished: ((URL?) -> Void)?
+    var bookmarkPage: ((URL, @escaping (String) -> Void) -> Void)?
+    private var pageTools: UIButton!
+    private var findQuery = ""
+    private var desktopMode = false
     private var page: WKWebView!
     private let address = UITextField()
     private let hostLabel = UILabel()
@@ -114,11 +118,19 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         back = button("chevron.left", "Back", #selector(goBack))
         forward = button("chevron.right", "Forward", #selector(goForward))
         shield = button("shield", "Tracker protection", #selector(toggleProtection))
+        let home = button("house.fill", "HUSH start page", #selector(done))
+        var homeStyle = UIButton.Configuration.tinted()
+        homeStyle.image = UIImage(systemName:"house.fill",withConfiguration:UIImage.SymbolConfiguration(pointSize:20,weight:.semibold))
+        homeStyle.baseForegroundColor = .systemTeal
+        homeStyle.cornerStyle = .large
+        home.configuration = homeStyle
+        home.accessibilityIdentifier = "HUSHHomeButton"
+        pageTools = button("ellipsis.circle", "Page tools", #selector(showPageTools))
+        pageTools.accessibilityIdentifier = "HUSHPageTools"
         let toolbar = UIStackView(arrangedSubviews: [
-            back, forward, button("house", "HUSH start page", #selector(done)),
+            back, forward, home,
             button("arrow.clockwise", "Reload", #selector(reload)), shield,
-            button("arrow.down.circle", "Downloads", #selector(showDownloads)),
-            button("lock.shield", "HUSH VPN", #selector(showVPN))
+            button("arrow.down.circle", "Downloads", #selector(showDownloads)), pageTools
         ])
         toolbar.axis = .horizontal; toolbar.distribution = .fillEqually
         let chrome = UIStackView(arrangedSubviews: [hostLabel, progress, address, toolbar, statusLabel])
@@ -255,6 +267,81 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     @objc private func goBack() { if page.canGoBack { page.goBack() } }
     @objc private func goForward() { if page.canGoForward { page.goForward() } }
     @objc private func showVPN() { HushVPN.show(from: self) }
+
+    @objc private func showPageTools() {
+        let sheet = UIAlertController(title:"Page tools", message:temporary ? "Temporary browser · Page changes stay in this view" : "Browse, organize and customize this page", preferredStyle:.actionSheet)
+        sheet.addAction(UIAlertAction(title:"Find on page",style:.default) { [weak self] _ in self?.showFind() })
+        sheet.addAction(UIAlertAction(title:"Page zoom · "+String(Int(page.pageZoom*100))+"%",style:.default) { [weak self] _ in self?.showZoom() })
+        sheet.addAction(UIAlertAction(title:desktopMode ? "Request mobile website" : "Request desktop website",style:.default) { [weak self] _ in
+            guard let self = self else { return }
+            self.desktopMode.toggle()
+            self.go(self.lastCommitted ?? self.initial)
+        })
+        if page.isLoading { sheet.addAction(UIAlertAction(title:"Stop loading",style:.default) { [weak self] _ in self?.page.stopLoading(); self?.status("Loading stopped") }) }
+        if !temporary, bookmarkPage != nil, lastCommitted != nil {
+            sheet.addAction(UIAlertAction(title:"Add bookmark",style:.default) { [weak self] _ in
+                guard let self = self, let url = self.safeHistory(self.lastCommitted) else { return }
+                self.bookmarkPage?(url) { [weak self] result in self?.status(result) }
+            })
+        }
+        if let url = safeHistory(lastCommitted) {
+            sheet.addAction(UIAlertAction(title:"Copy website link",style:.default) { [weak self] _ in
+                UIPasteboard.general.url = url; self?.status("Website link copied")
+            })
+            sheet.addAction(UIAlertAction(title:"Share website link",style:.default) { [weak self] _ in
+                guard let self = self else { return }
+                let share = UIActivityViewController(activityItems:[url],applicationActivities:nil)
+                share.popoverPresentationController?.sourceView = self.pageTools
+                self.present(share,animated:true)
+            })
+        }
+        sheet.addAction(UIAlertAction(title:"Page diagnostics",style:.default) { [weak self] _ in self?.showDiagnostics() })
+        sheet.addAction(UIAlertAction(title:"HUSH VPN",style:.default) { [weak self] _ in self?.showVPN() })
+        sheet.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        sheet.popoverPresentationController?.sourceView = pageTools
+        sheet.popoverPresentationController?.sourceRect = pageTools.bounds
+        present(sheet,animated:true)
+    }
+
+    private func showFind() {
+        let a = UIAlertController(title:"Find on page",message:"Search visible website content.",preferredStyle:.alert)
+        a.addTextField { [weak self] field in field.placeholder = "Find text"; field.text = self?.findQuery; field.returnKeyType = .search }
+        for (label,backwards) in [("Next match",false),("Previous match",true)] {
+            a.addAction(UIAlertAction(title:label,style:.default) { [weak self,weak a] _ in
+                guard let self = self, let raw = a?.textFields?.first?.text else { return }
+                let query = String(raw.trimmingCharacters(in:.whitespacesAndNewlines).prefix(256))
+                guard !query.isEmpty else { return }
+                self.findQuery = query
+                let config = WKFindConfiguration(); config.backwards = backwards; config.wraps = true
+                self.page.find(query,configuration:config) { [weak self] result in
+                    self?.status(result.matchFound ? "Text match found · Open Page tools to find again" : "Text not found")
+                }
+            })
+        }
+        a.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        present(a,animated:true)
+    }
+
+    private func setZoom(_ value:CGFloat) { page.pageZoom = min(2.0,max(0.75,value)); status("Page zoom "+String(Int(page.pageZoom*100))+"%") }
+    private func showZoom() {
+        let a = UIAlertController(title:"Page zoom",message:"Current size: "+String(Int(page.pageZoom*100))+"%",preferredStyle:.actionSheet)
+        for (label,value) in [("75%",CGFloat(0.75)),("100% · Normal",CGFloat(1.0)),("125%",CGFloat(1.25)),("150%",CGFloat(1.5)),("200%",CGFloat(2.0))] {
+            a.addAction(UIAlertAction(title:label,style:.default) { [weak self] _ in self?.setZoom(value) })
+        }
+        a.addAction(UIAlertAction(title:"Cancel",style:.cancel))
+        a.popoverPresentationController?.sourceView = pageTools
+        a.popoverPresentationController?.sourceRect = pageTools.bounds
+        present(a,animated:true)
+    }
+#if HUSH_SMOKE_TEST
+    var pageToolsVerified: Bool {
+        guard pageTools.accessibilityIdentifier == "HUSHPageTools" else { return false }
+        setZoom(1.25)
+        let scaled = abs(page.pageZoom - 1.25) < 0.001
+        setZoom(1.0)
+        return scaled && abs(page.pageZoom - 1.0) < 0.001
+    }
+#endif
     @objc private func showDownloads() {
         let list = HushDownloadsList(store: downloads, pending: Set(destinations.values))
         present(UINavigationController(rootViewController: list), animated: true)
@@ -271,6 +358,10 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         else if raw.contains("://") { status("Only HTTPS addresses are supported") }
         else { var c = URLComponents(string: "https://duckduckgo.com/")!; c.queryItems = [URLQueryItem(name:"q",value:raw)]; if let url = c.url { go(url) } }
         textField.resignFirstResponder(); return true
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+        preferences.preferredContentMode = desktopMode ? .desktop : .mobile
+        self.webView(webView,decidePolicyFor:action) { policy in decisionHandler(policy,preferences) }
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let raw = action.request.url?.absoluteString else { decisionHandler(.cancel); return }

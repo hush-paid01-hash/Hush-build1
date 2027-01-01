@@ -101,6 +101,24 @@ function newTab(privateMode=false){if(tabs.length>=MAX_TABS){status('Close a tab
 function switchTab(i){active=i;dismiss();render();openNativePage()}
 function openNativePage(){const u=url();if(u&&!isTracker(u))window.webkit?.messageHandlers?.hushBrowse?.postMessage({url:cleanTracking(u).url,temporary:guestMode||cur().private,id:sessionId(cur())})}
 window.hushNativeClosed=function(u){const t=address(u);if(t&&!isTracker(t)&&t!==url()){visit(cur(),cleanTracking(t).url);recent=recordRecent(recent,cleanTracking(t).url,cur().private,saveHistory);render()}};
+window.hushNativeBookmark=function(raw){
+ const u=address(raw);if(!unlocked||guestMode||cur().private||!u||isTracker(u))return 'Bookmark unavailable in temporary browsing';
+ const cleaned=cleanTracking(u).url;if(bookmarks.includes(cleaned))return 'Already bookmarked';
+ if(bookmarks.length>=MAX_BOOKMARKS)return 'Bookmark limit reached';
+ bookmarks.push(cleaned);render();return 'Bookmark added';
+};
+async function backupCurrent(){
+ if(guestMode||cur().private||!key)return;
+ await saveChain;
+ if(storageProblem){status('Cannot export: encrypted session was not saved.');return}
+ try {
+ const encrypted=localStorage.getItem(KEY);
+ if(!encrypted||encrypted!==baseline)throw Error('Session changed');
+ if(window.webkit?.messageHandlers?.hushBackup){dismiss();window.webkit.messageHandlers.hushBackup.postMessage(encrypted);return}
+ const href=URL.createObjectURL(new Blob([encrypted],{type:'application/json'}));
+ const a=document.createElement('a');a.href=href;a.download='HUSH-encrypted-session-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
+ }catch{status('Encrypted backup could not be exported.')}
+}
 function go(input){const t=resolveInput(input,engine);if(!t){status('Enter a valid HTTPS address or search phrase.');return}if(isTracker(t.url)){status('Known tracker address blocked.');return}const cleaned=cleanTracking(t.url);visit(cur(),cleaned.url);recent=recordRecent(recent,cleaned.url,cur().private,saveHistory);dismiss();render();if(cleaned.removed)status('Removed '+cleaned.removed+' tracking parameter(s).');$('address').blur();openNativePage()}
 function clearPreview(){if(loadedUrl||$('frame').getAttribute('src'))$('frame').removeAttribute('src');$('frame').hidden=true;loadedUrl='';loadedTab=null}
 function displayName(u){return u?new URL(u).hostname.replace(/^www\./,''):'Start Page'}
@@ -110,6 +128,17 @@ function renderStart(){
  const old=$('privacyBadge');if(old)old.remove();
  const badge=button(guestMode?'Guest session · Not saved':'Encrypted session · Privacy settings',()=>library('settings'),'privacyBadge','lock');badge.id='privacyBadge';$('start').insertBefore(badge,$('favorites').previousElementSibling);
 
+ $('quickActions').replaceChildren();
+ const tools=[
+ ['Private tab','lock',()=>newTab(true)],
+ ['Bookmarks','book',()=>library('bookmarks')],
+ ['History','clock',()=>library('history')],
+ ['Lock HUSH','shield',lockSession]
+ ];
+ for(const [name,ic,action] of tools){
+  const b=button('',action,'quickAction');b.setAttribute('aria-label',name);
+  const mark=text('span','','quickIcon');icon(mark,ic==='shield'?'lock':ic);b.append(mark,text('span',name,'quickLabel'));$('quickActions').append(b);
+ }
  $('favorites').replaceChildren();$('social').replaceChildren();$('recent').replaceChildren();
  for(const f of socialPlatforms)$('social').append(favoriteButton(f,true));
  const list=cur().private?defaultFavorites():favorites;
@@ -155,11 +184,12 @@ function library(page='bookmarks'){
  for(const [k,name] of [['bookmarks','Bookmarks'],['history','History'],['settings','Settings']])seg.append(button(name,()=>library(k),k===page?'active':''));
  root.append(seg);
  if(page==='settings'){
+  const backupAction=button('Export encrypted backup',backupCurrent,'secondary','share');backupAction.disabled=guestMode||cur().private;
   const themeLabel=text('label','Appearance','field'),themeSelect=document.createElement('select');for(const t of ['light','dark','system']){const opt=text('option',t[0].toUpperCase()+t.slice(1));opt.value=t;themeSelect.append(opt)}themeSelect.value=theme;themeSelect.onchange=()=>{theme=themeSelect.value;render()};themeLabel.append(themeSelect);
   const engineLabel=text('label','Search engine','field'),select=document.createElement('select');for(const [key,label] of [['duckduckgo','DuckDuckGo'],['google','Google'],['bing','Bing']]){const opt=text('option',label);opt.value=key;select.append(opt)}select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
   const toggle=text('label','Save recently visited sites','toggleRow'),check=document.createElement('input');check.type='checkbox';check.checked=saveHistory;check.onchange=()=>{saveHistory=check.checked;render()};toggle.append(check);
   const outgoing=text('label','Allow explicit links outside HUSH','toggleRow'),outside=document.createElement('input');outside.type='checkbox';outside.checked=allowExternal;outside.onchange=()=>{allowExternal=outside.checked;render()};outgoing.append(outside);
-  outgoing.hidden=true;root.append(text('h3','Privacy & security','sheetTitle'),text('p',guestMode?'Guest mode · Nothing is persisted.':'Encrypted session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock'),text('p','VPN: not controlled by HUSH. Connect your existing iPhone VPN in Settings.','sheetNote'),text('p','Known tracking destinations and common tracking parameters are filtered. The in-app browser also blocks a limited list of third-party tracker hosts; no blocker catches every tracker.','sheetNote'),outgoing,text('p','External apps are blocked in this edition.','sheetNote'),themeLabel,engineLabel,toggle,text('p','This controls the recent list only. Ordinary open tabs still keep their entered addresses for session recovery.','sheetNote'),button('Manage favorites',manageFavorites,'secondary'),text('hr','','dividerLine'),button('Clear session and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger'),text('p','HUSH encrypts its own saved session, not ordinary website login cookies or network traffic. Temporary and guest browsing use nonpersistent website storage.','sheetNote'));return;
+  outgoing.hidden=true;root.append(text('h3','Privacy & security','sheetTitle'),text('p',guestMode?'Guest mode · Nothing is persisted.':'Encrypted session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock'),backupAction,text('p','VPN and proxy controls are on the native start screen; VPN requires compatible signed entitlements and provider settings.','sheetNote'),text('p','Known tracking destinations and common tracking parameters are filtered. The in-app browser also blocks a limited list of third-party tracker hosts; no blocker catches every tracker.','sheetNote'),outgoing,text('p','External apps are blocked in this edition.','sheetNote'),themeLabel,engineLabel,toggle,text('p','This controls the recent list only. Ordinary open tabs still keep their entered addresses for session recovery.','sheetNote'),button('Manage favorites',manageFavorites,'secondary'),text('hr','','dividerLine'),button('Clear session and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger'),text('p','HUSH encrypts its own saved session, not ordinary website login cookies or network traffic. Temporary and guest browsing use nonpersistent website storage.','sheetNote'));return;
  }
  if(cur().private){root.append(text('p','Saved data is hidden in temporary tabs. Switch to an ordinary tab to access it.','sheetNote'));return}
  const items=page==='bookmarks'?bookmarks:recent;

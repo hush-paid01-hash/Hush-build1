@@ -125,6 +125,13 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                   let argument = String(data: data, encoding: .utf8) else { return }
             self?.shell.evaluateJavaScript("window.hushNativeClosed(" + argument + "[0])", completionHandler: nil)
         }
+        browser.bookmarkPage = { [weak self] url, completed in
+            guard let self = self, !temporary, let raw = try? JSONSerialization.data(withJSONObject:[url.absoluteString]),
+                  let arg = String(data:raw,encoding:.utf8) else { completed("Bookmark unavailable"); return }
+            self.shell.evaluateJavaScript("window.hushNativeBookmark(" + arg + "[0])") { value,error in
+                completed(error == nil ? (value as? String ?? "Bookmark unavailable") : "Bookmark unavailable")
+            }
+        }
         browser.modalPresentationStyle = .fullScreen
         present(browser, animated: true)
     }
@@ -146,9 +153,13 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         const raw=localStorage.getItem('hush-encrypted-session-v1');
         const vault=JSON.parse(raw);
         if(vault.kdf!=='PBKDF2-SHA256'||!vault.cipher||raw.includes('HushSmokeTestOnly'))throw Error('Invalid ciphertext');
+        const quick=document.getElementById('quickActions').querySelectorAll('button').length;
+        if(quick!==4)throw Error('Missing quick actions');
+        const result=window.hushNativeBookmark('https://example.com/');
+        if(result!=='Bookmark added')throw Error('Native bookmark bridge failed');
         const social=document.getElementById('social').childElementCount;
         if(social!==16)throw Error('Incorrect directory');
-        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,version:document.querySelector('.brand small').textContent});
+        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,version:document.querySelector('.brand small').textContent});
         """
         shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self else { return }
@@ -218,6 +229,8 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                                     results["inAppInstagramView"] = true
                                     guard browser.diagnosticsInstalled else { report(["ok":false,"error":"Page diagnostics missing"]); return }
                                     results["pageDiagnosticsInstalled"] = true
+                                    guard browser.pageToolsVerified else { report(["ok":false,"error":"Page tools or zoom failed"]); return }
+                                    results["pageToolsVerified"] = true
                                     report(results)
                                 }
                             }
