@@ -167,10 +167,41 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         localStorage.setItem('hush-smoke-check','ok');
         if(localStorage.getItem('hush-smoke-check')!=='ok')throw Error('No storage');
         localStorage.removeItem('hush-smoke-check');
-        document.getElementById('passphrase').value='HushSmokeTestOnly-2026';
-        document.getElementById('confirmPassphrase').value='HushSmokeTestOnly-2026';
-        document.getElementById('gateForm').requestSubmit();
-        await wait(()=>!document.getElementById('main').hidden);
+        const by=id=>document.getElementById(id);
+        const testPass='HushSmokeTestOnly-2026';
+        const blank={history:[''],index:0,private:false};
+        const oldState={tabs:[blank,{history:['','https://restored-tab.example/'],index:1,private:false}],active:0,bookmarks:['https://restored-bookmark.example/'],recent:['https://restored-history.example/'],favorites:[{title:'Restored favorite',url:'https://restored-favorite.example/'}],closed:[],theme:'light',engine:'duckduckgo',saveHistory:true,allowExternal:false};
+        const enc=new TextEncoder(),dec=new TextDecoder();
+        const aad=enc.encode('HUSH browser local session v1');
+        const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+        const from64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+        const getKey=async(pass,salt)=>{
+          const k=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);
+          return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+        };
+        const makeBackup=async state=>{
+          const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),key=await getKey(testPass,salt);
+          const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,enc.encode(JSON.stringify(state)));
+          return JSON.stringify({v:1,kdf:'PBKDF2-SHA256',iterations:600000,salt:b64(salt),iv:b64(iv),cipher:b64(cipher)});
+        };
+        const readSaved=async()=>{
+          const v=JSON.parse(localStorage.getItem('hush-encrypted-session-v1')),k=await getKey(testPass,from64(v.salt));
+          return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:from64(v.iv),additionalData:aad,tagLength:128},k,from64(v.cipher))));
+        };
+        const setBackup=raw=>{
+          const dt=new DataTransfer();dt.items.add(new File([raw],'HUSH-encrypted-session-backup.json',{type:'application/json'}));
+          by('restoreFile').files=dt.files;by('restoreFile').dispatchEvent(new Event('change'));
+        };
+        by('restoreFirst').click();
+        const fixture=await makeBackup(oldState);
+        setBackup(fixture);by('restorePassword').value='incorrect';by('restoreForm').requestSubmit();
+        await wait(()=>by('restoreError').textContent.length>0);
+        if(localStorage.getItem('hush-encrypted-session-v1')!==null||!by('restoreCommit').hidden)throw Error('Wrong backup passphrase mutated data');
+        by('restorePassword').value=testPass;by('restoreForm').requestSubmit();await wait(()=>!by('restoreCommit').hidden);
+        if(!by('restorePreview').textContent.includes('1 bookmarks')||localStorage.getItem('hush-encrypted-session-v1')!==null)throw Error('Backup preview mutated data');
+        by('restoreCommit').click();await wait(()=>!by('main').hidden);
+        const restored=await readSaved();
+        if(restored.bookmarks[0]!==oldState.bookmarks[0]||restored.favorites[0].title!=='Restored favorite'||restored.tabs.length!==2||restored.recent[0]!==oldState.recent[0])throw Error('Fresh backup restore failed');
         const raw=localStorage.getItem('hush-encrypted-session-v1');
         const vault=JSON.parse(raw);
         if(vault.kdf!=='PBKDF2-SHA256'||!vault.cipher||raw.includes('HushSmokeTestOnly'))throw Error('Invalid ciphertext');
@@ -178,23 +209,39 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         if(quick!==4)throw Error('Missing quick actions');
         const result=window.hushNativeBookmark('https://example.com/');
         if(result!=='Bookmark added')throw Error('Native bookmark bridge failed');
-        const by=id=>document.getElementById(id);
         const opened=name=>by(name+'Panel').open;
         by('openBookmarks').click();
         if(!opened('bookmarks')||opened('history')||opened('settings')||!by('bookmarksContent').textContent.includes('example.com'))throw Error('Bookmarks screen not independent');
+        by('bookmarkSort').value='alphabetical';by('bookmarkSort').dispatchEvent(new Event('change'));
+        const ordered=Array.from(by('bookmarksContent').querySelectorAll('.collectionText strong')).map(e=>e.textContent);
+        if(ordered[0]!=='example.com'||ordered[1]!=='restored-bookmark.example')throw Error('Bookmark sort failed');
         by('bookmarksSearch').value='no-match';by('bookmarksSearch').dispatchEvent(new Event('input'));
         if(!by('bookmarksContent').textContent.includes('No matches'))throw Error('Bookmark search failed');
         by('bookmarksPanel').querySelector('[data-close-screen]').click();
         by('openHistory').click();
-        if(!opened('history')||opened('bookmarks')||opened('settings')||!by('historyContent').textContent.includes('No history yet')||by('historyContent').textContent.includes('example.com'))throw Error('History screen not independent');
+        if(!opened('history')||opened('bookmarks')||opened('settings')||!by('historyContent').textContent.includes('restored-history.example')||by('historyContent').textContent.includes('example.com'))throw Error('History screen not independent');
         by('historyPanel').querySelector('[data-close-screen]').click();
         by('openSettings').click();
         if(!opened('settings')||opened('bookmarks')||opened('history')||!by('settingsContent').textContent.includes('Connections')||!by('settingsContent').textContent.includes('Search engine'))throw Error('Settings screen not independent');
-        by('settingsPanel').querySelector('[data-close-screen]').click();
+        if(!by('settingsContent').textContent.includes('2 bookmarks'))throw Error('Missing browsing-data summary');
+        const restoreButton=Array.from(by('settingsContent').querySelectorAll('button')).find(b=>b.textContent.includes('Restore encrypted backup'));
+        restoreButton.click();await wait(()=>by('restoreDialog').open);
+        const more={...oldState,bookmarks:['https://second-bookmark.example/','https://restored-bookmark.example/']};
+        const next=await makeBackup(more);setBackup(next);by('restorePassword').value=testPass;by('restoreForm').requestSubmit();await wait(()=>!by('restoreCommit').hidden);
+        const before=localStorage.getItem('hush-encrypted-session-v1');
+        by('restoreCancel').click();await wait(()=>!by('restoreDialog').open);
+        if(before!==localStorage.getItem('hush-encrypted-session-v1'))throw Error('Cancelled restore changed storage');
+        by('openSettings').click();Array.from(by('settingsContent').querySelectorAll('button')).find(b=>b.textContent.includes('Restore encrypted backup')).click();
+        setBackup(next);by('restorePassword').value=testPass;by('restoreForm').requestSubmit();await wait(()=>!by('restoreCommit').hidden);
+        by('restoreCommit').click();await wait(()=>!by('restoreDialog').open);
+        const merged=await readSaved();
+        if(merged.bookmarks.length!==3||!merged.bookmarks.includes('https://example.com/')||!merged.bookmarks.includes('https://second-bookmark.example/'))throw Error('Existing bookmarks lost');
+        by('tabOverview').click();Array.from(by('sheetContent').querySelectorAll('button')).find(b=>b.textContent.includes('Duplicate current tab')).click();
+        if(by('tabCount').textContent!=='3')throw Error('Duplicate tab failed');
         if(document.querySelector('.screenPanel[open]'))throw Error('Panel failed to close');
         const social=document.getElementById('social').childElementCount;
         if(social!==16)throw Error('Incorrect directory');
-        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,version:document.querySelector('.brand small').textContent});
+        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,backupRestoreVerified:true,backupMergeVerified:true,wrongPassphraseRejected:true,cancelledRestorePreservedData:true,bookmarkSortVerified:true,duplicateTabVerified:true,version:document.querySelector('.brand small').textContent});
         """
         shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self else { return }

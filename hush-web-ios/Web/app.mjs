@@ -1,6 +1,7 @@
 import {socialPlatforms,address,resolveInput,visit,move,tab,restore,persistentState,directOnly,defaultFavorites,recordRecent,rememberClosed,MAX_TABS,MAX_BOOKMARKS,ENGINES} from './navigation.mjs';
 import {svg,icon,brandMarkup} from './icons.mjs';
 import {KEY,LEGACY,derive,seal,unseal,newSalt,cleanTracking,isTracker} from './privacy.mjs';
+import {readBackup,mergeBackup,summary,duplicateTab,MAX_BACKUP_BYTES} from './backup.mjs';
 const $=id=>document.getElementById(id);
 document.querySelectorAll('[data-icon]').forEach(e=>icon(e,e.dataset.icon));
 let {tabs,active,bookmarks,theme,recent,favorites,closed,engine,saveHistory,allowExternal}=restore(null);
@@ -37,11 +38,12 @@ function gateMode(reset=false){
  $('gateSubmit').textContent=reset?'Reset and create new session':existing?'Unlock HUSH':'Encrypt and open HUSH';
  $('resetToggle').hidden=!existing;$('resetToggle').textContent=reset?'Cancel reset':'Forgot passphrase? Reset';
  $('exportBackup').hidden=!reset;
+ $('restoreFirst').hidden=reset||existing||legacyRaw!==null;
  $('passphrase').value='';$('confirmPassphrase').value='';$('gateError').textContent='';
 }
 gateMode();
 const unavailable=storageProblem||!globalThis.crypto?.subtle;
-if(unavailable){$('gateError').textContent='Secure storage is unavailable. You may browse without saving.';$('gateSubmit').disabled=true;$('resetToggle').disabled=true}
+if(unavailable){$('gateError').textContent='Secure storage is unavailable. You may browse without saving.';$('gateSubmit').disabled=true;$('resetToggle').disabled=true;$('restoreFirst').disabled=true}
 $('resetToggle').onclick=()=>{if(!busy&&!unavailable)gateMode(!resetting)};
 $('exportBackup').onclick=()=>{
  if(busy||!resetting||savedVault===null)return;
@@ -58,7 +60,7 @@ $('gateForm').onsubmit=async e=>{
  $('gateError').textContent='';
  if((savedVault===null||reset)&&(pass.length<12||pass!==$('confirmPassphrase').value)){ $('gateError').textContent='Use at least 12 characters and confirm the same passphrase.';return}
  if(reset&&!$('resetConfirm').checked){$('gateError').textContent='Confirm that you understand the old session will be replaced.';return}
- busy=true;for(const id of ['gateSubmit','guest','resetToggle','exportBackup'])$(id).disabled=true;
+ busy=true;for(const id of ['gateSubmit','guest','resetToggle','exportBackup','restoreFirst'])$(id).disabled=true;
  try{
   if(reset){
    // Encrypt an empty session before touching storage. Never erase on cancellation or failure.
@@ -85,7 +87,7 @@ $('gateForm').onsubmit=async e=>{
    localStorage.removeItem(LEGACY);openBrowser(JSON.stringify(snapshot()));
   }
  }catch{key=null;salt=null;$('gateError').textContent=reset?'Unable to reset. Reload HUSH and try again; the previous session was not intentionally deleted.':'Could not unlock or save the encrypted session. Check your passphrase and storage; existing data has not been reset.'}
- finally{busy=false;$('passphrase').value='';$('confirmPassphrase').value='';for(const id of ['gateSubmit','guest','resetToggle','exportBackup'])$(id).disabled=false}
+ finally{busy=false;$('passphrase').value='';$('confirmPassphrase').value='';for(const id of ['gateSubmit','guest','resetToggle','exportBackup','restoreFirst'])$(id).disabled=false}
 };
 $('guest').onclick=()=>{ $('passphrase').value='';$('confirmPassphrase').value='';openBrowser(null,true)};
 async function lockSession(){dismiss();await saveChain;window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});location.reload()}
@@ -120,6 +122,73 @@ async function backupCurrent(){
  const a=document.createElement('a');a.href=href;a.download='HUSH-encrypted-session-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
  }catch{status('Encrypted backup could not be exported.')}
 }
+
+// Restore requires the backup's own passphrase. Existing encrypted data is
+// merged atomically under the CURRENT key, never replaced or reset.
+let restoreMode=null,restoreCandidate=null,restoreBusy=false;
+const restoreDialog=$('restoreDialog');
+function restorePreviewReset(){
+ restoreCandidate=null;$('restorePreview').textContent='';$('restoreCommit').hidden=true;
+}
+function resetRestoreForm(){
+ restorePreviewReset();$('restoreFile').value='';$('restorePassword').value='';$('restoreError').textContent='';
+}
+function setRestoreBusy(flag){
+ restoreBusy=flag;for(const id of ['restoreFile','restorePassword','restoreInspect','restoreCancel','restoreCommit'])$(id).disabled=flag;
+}
+function beginRestore(mode){
+ if(busy||restoreBusy||unavailable||storageProblem)return;
+ if(mode==='fresh'&&(unlocked||savedVault!==null||legacyRaw!==null||localStorage.getItem(KEY)!==null||localStorage.getItem(LEGACY)!==null))return;
+ if(mode==='merge'&&(!unlocked||guestMode||!key||tabs.some(t=>t.private)))return;
+ restoreMode=mode;dismiss();resetRestoreForm();
+ $('restoreHeading').textContent=mode==='fresh'?'Restore encrypted backup':'Merge encrypted backup';
+ $('restoreHelp').textContent=mode==='fresh'?'Select the encrypted HUSH JSON from Files. Use the original backup passphrase; it will unlock this restored session.':'Select your previous HUSH backup and enter its original passphrase. Existing items are kept; imported data will use your current HUSH passphrase.';
+ restoreDialog.showModal();
+}
+$('restoreFirst').onclick=()=>beginRestore('fresh');
+$('restoreCancel').onclick=()=>{if(!restoreBusy)restoreDialog.close()};
+restoreDialog.addEventListener('cancel',e=>{if(restoreBusy)e.preventDefault()});
+restoreDialog.addEventListener('close',()=>{resetRestoreForm();restoreMode=null});
+$('restoreFile').onchange=restorePreviewReset;
+$('restorePassword').oninput=restorePreviewReset;
+$('restoreForm').onsubmit=async e=>{
+ e.preventDefault();if(restoreBusy||!restoreMode)return;
+ restorePreviewReset();$('restoreError').textContent='';
+ const file=$('restoreFile').files?.[0],pass=$('restorePassword').value;
+ if(!file||file.size>MAX_BACKUP_BYTES||!pass){$('restoreError').textContent='Choose a HUSH backup under 5 MB and enter its original passphrase.';return}
+ setRestoreBusy(true);
+ try{
+  const decoded=await readBackup(await file.text(),pass);
+  let proposed=decoded.state,baseState=null,baseVault=null;
+  if(restoreMode==='merge'){
+   await saveChain;if(storageProblem||!key||localStorage.getItem(KEY)!==baseline)throw Error('Current session cannot be safely merged.');
+   baseState=JSON.stringify(snapshot());baseVault=baseline;proposed=mergeBackup(JSON.parse(baseState),decoded.state);
+  }
+  // Decrypted content remains in memory only until review or cancellation.
+  restoreCandidate={state:proposed,baseState,baseVault,key:restoreMode==='fresh'?decoded.key:key,salt:restoreMode==='fresh'?decoded.salt:salt,mode:restoreMode};
+  const c=summary(decoded.state),p=summary(proposed);
+  $('restorePreview').textContent='Backup contains '+c.bookmarks+' bookmarks, '+c.favorites+' favorites, '+c.tabs+' tabs and '+c.recent+' history entries. '+(restoreMode==='merge'?'After merging: '+p.bookmarks+' bookmarks, '+p.favorites+' favorites, '+p.tabs+' tabs and '+p.recent+' history entries. Existing items stay.':'Ready to restore. Your original passphrase will still be required.');
+  $('restoreCommit').textContent=restoreMode==='merge'?'Merge saved browsing data':'Restore and unlock HUSH';$('restoreCommit').hidden=false;
+ }catch{$('restoreError').textContent='Could not read or merge this backup. Check the passphrase, file format and available item limits. Nothing was changed.'}
+ finally{$('restorePassword').value='';setRestoreBusy(false)}
+};
+$('restoreCommit').onclick=async()=>{
+ const candidate=restoreCandidate;if(restoreBusy||!candidate||restoreMode!==candidate.mode)return;
+ setRestoreBusy(true);$('restoreError').textContent='';
+ try{
+  const {state,mode,baseState,baseVault}=candidate;
+  const unchanged=()=>mode==='fresh'?!unlocked&&savedVault===null&&legacyRaw===null&&localStorage.getItem(KEY)===null&&localStorage.getItem(LEGACY)===null:unlocked&&!guestMode&&!storageProblem&&!tabs.some(t=>t.private)&&baseline===baseVault&&localStorage.getItem(KEY)===baseVault&&JSON.stringify(snapshot())===baseState;
+  if(!unchanged())throw Error('Data changed');
+  const encrypted=await seal(candidate.key,candidate.salt,state);
+  if(!unchanged())throw Error('Data changed');
+  localStorage.setItem(KEY,encrypted); // Atomic write; no remove/clear or unencrypted storage.
+  key=candidate.key;salt=candidate.salt;baseline=encrypted;savedVault=encrypted;lastSnapshot=JSON.stringify(state);
+  restoreDialog.close();openBrowser(lastSnapshot);
+  status(mode==='fresh'?'Encrypted backup restored.':'Encrypted backup merged. Existing data was kept.');
+ }catch{$('restoreError').textContent='Could not save the restored session. No data was intentionally replaced. Reopen HUSH and try again.'}
+ finally{setRestoreBusy(false)}
+};
+
 function go(input){const t=resolveInput(input,engine);if(!t){status('Enter a valid HTTPS address or search phrase.');return}if(isTracker(t.url)){status('Known tracker address blocked.');return}const cleaned=cleanTracking(t.url);visit(cur(),cleaned.url);recent=recordRecent(recent,cleaned.url,cur().private,saveHistory);dismiss();render();if(cleaned.removed)status('Removed '+cleaned.removed+' tracking parameter(s).');$('address').blur();openNativePage()}
 function clearPreview(){if(loadedUrl||$('frame').getAttribute('src'))$('frame').removeAttribute('src');$('frame').hidden=true;loadedUrl='';loadedTab=null}
 function displayName(u){return u?new URL(u).hostname.replace(/^www\./,''):'Start Page'}
@@ -160,6 +229,7 @@ function render(){
 function actions(root,items){const div=text('div','','rowActions');for(const b of items)div.append(b);root.append(div)}
 function tabOverview(){
  const root=show('Tabs');actions(root,[button('+ New tab',()=>newTab(),'primary'),button('Temporary tab',()=>newTab(true),'secondary','lock')]);
+ const dupe=button('Duplicate current tab',()=>{if(tabs.length>=MAX_TABS){status('Close a tab before duplicating.');return}tabs.push(duplicateTab(cur()));active=tabs.length-1;dismiss();render();openNativePage()},'secondary','tabs');dupe.disabled=tabs.length>=MAX_TABS;root.append(dupe);
  const grid=text('div','','tabGrid');
  tabs.forEach((t,i)=>{const card=text('div','','tabCard'+(i===active?' active':''));let u=t.history[t.index];const open=button((t.private?'Temporary · ':'')+displayName(u),()=>switchTab(i),'open',t.private?'lock':u?'globe':'home');open.setAttribute('aria-label','Switch to '+(t.private?'temporary ':'')+displayName(u)+' tab '+(i+1));const close=button('Close',()=>{closeTab(i);tabOverview()},'close');close.setAttribute('aria-label','Close tab '+(i+1));card.append(open,close);grid.append(card)});root.append(grid);
  if(closed.length&&!cur().private){root.append(text('h3','Recently closed','sheetTitle'));for(let i=0;i<closed.length;i++){const t=closed[i],u=t.history[t.index];root.append(row(displayName(u),()=>{if(tabs.length>=MAX_TABS){status('Close a tab before reopening another.');return}tabs.push(closed.splice(i,1)[0]);active=tabs.length-1;dismiss();render()}))}}
@@ -195,10 +265,12 @@ function collectionRow(u,onRemove){
 }
 function renderCollection(name){
  const isBookmarks=name==='bookmarks',root=$(name+'Content'),search=$(name+'Search');
- root.replaceChildren();search.disabled=cur().private;
+ root.replaceChildren();search.disabled=cur().private;if(isBookmarks)$('bookmarkSort').disabled=cur().private;
  if(cur().private){collectionEmpty(root,'lock','Temporary browsing','Saved websites are hidden while this temporary tab is active.');return}
  const items=isBookmarks?bookmarks:recent,query=search.value.trim().toLowerCase();
- const shown=items.filter(u=>u.toLowerCase().includes(query));
+ let shown=items.filter(u=>u.toLowerCase().includes(query));
+ if(isBookmarks&&$('bookmarkSort').value==='alphabetical')shown=shown.slice().sort((a,b)=>displayName(a).localeCompare(displayName(b))||a.localeCompare(b));
+ if(isBookmarks&&$('bookmarkSort').value==='newest')shown=shown.slice().reverse();
  if(!shown.length)collectionEmpty(root,isBookmarks?'book':'clock',query?'No matches':isBookmarks?'No bookmarks yet':'No history yet',query?'Try another search.':isBookmarks?'Save a page using Add bookmark in Page tools.':'Visited websites will appear here when saving history is enabled.');
  else{
   const card=text('div','','collectionCard');for(const u of shown)card.append(collectionRow(u,()=>{
@@ -229,10 +301,12 @@ function openSettings(){
  select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
  settingGroup(root,'General',[themeLabel,engineLabel,button('Manage favorites',manageFavorites,'secondary','star')]);
  const backupAction=button('Export encrypted backup',backupCurrent,'secondary','share');backupAction.disabled=guestMode||cur().private;
+ const restoreAction=button('Restore encrypted backup',()=>beginRestore('merge'),'secondary','lock');restoreAction.disabled=guestMode||tabs.some(t=>t.private); 
  const lock=button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock');
  settingGroup(root,'Privacy & security',[
   text('p',guestMode?'Guest mode · Changes are not persisted.':'Encrypted HUSH session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),
-  lock,backupAction,
+  lock,backupAction,restoreAction,
+  text('p','Restore transfers HUSH saved addresses, not website login cookies, passwords, VPN or proxy settings. Close temporary tabs before merging.','sheetNote'),
   text('p','Known tracker destinations and common tracking parameters are filtered. The in-app browser blocks a limited list of third-party trackers. External app navigation remains blocked.','sheetNote'),
   text('p','Ordinary website cookies are not encrypted by the HUSH passphrase. Temporary and guest tabs use nonpersistent website storage.','sheetNote')
  ]);
@@ -245,14 +319,15 @@ function openSettings(){
  const toggle=text('label','Save recently visited websites','toggleRow'),check=document.createElement('input');
  check.type='checkbox';check.checked=saveHistory;check.onchange=()=>{saveHistory=check.checked;render()};toggle.append(check);
  settingGroup(root,'Browsing data',[
+  text('p',guestMode?'Guest browsing: no persistent data saved.':cur().private?'Saved data summary hidden in temporary browsing.':(function(){const c=summary(snapshot());return c.tabs+' saved tabs · '+c.bookmarks+' bookmarks · '+c.favorites+' favorites · '+c.recent+' history entries';})(),'dataSummary'),
   toggle,text('p','This controls History, not open tabs. Manage or clear visited websites on the separate History screen.','sheetNote'),
   button('Clear open tabs and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger')
  ]);
- settingGroup(root,'About',[text('p','HUSH Web Browser v0.9.4 · iPhone','sheetNote'),text('p','Your browser data is stored on this device.','sheetNote')]);
+ settingGroup(root,'About',[text('p','HUSH Web Browser v0.9.6 · iPhone','sheetNote'),text('p','Your browser data is stored on this device.','sheetNote')]);
 }
 window.hushOpenPanel=function(name){if(!unlocked)return false;if(name==='bookmarks')openBookmarks();else if(name==='history')openHistory();else if(name==='settings')openSettings();else return false;return true};
 document.querySelectorAll('[data-close-screen]').forEach(b=>b.onclick=dismiss);
-$('bookmarksSearch').oninput=()=>renderCollection('bookmarks');
+$('bookmarksSearch').oninput=()=>renderCollection('bookmarks');$('bookmarkSort').onchange=()=>renderCollection('bookmarks');
 $('historySearch').oninput=()=>renderCollection('history');
 function suggestions(){
  const q=$('address').value.trim().toLowerCase();$('go').hidden=!q;
