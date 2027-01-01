@@ -43,6 +43,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         config.userContentController.add(self, name: "hushBrowse")
         config.userContentController.add(self, name: "hushBackup")
         config.userContentController.add(self, name: "hushSession")
+        config.userContentController.add(self, name: "hushSettings")
         shell = WKWebView(frame: .zero, configuration: config)
         shell.navigationDelegate = self
         shell.uiDelegate = self
@@ -93,6 +94,11 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL.path == homeURL?.standardizedFileURL.path,
               presentedViewController == nil else { return }
+        if message.name == "hushSettings", let target = message.body as? String {
+            if target == "vpn" { openVPN() }
+            else if target == "proxy" { openProxy() }
+            return
+        }
         if message.name == "hushSession", let body = message.body as? [String: String] {
             if body["action"] == "clear" { temporaryStores.removeAll() }
             else if body["action"] == "close", let id = body["id"] { temporaryStores.removeValue(forKey: id) }
@@ -120,10 +126,10 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
             a.addAction(UIAlertAction(title:"OK",style:.default)); present(a,animated:true); return
         }
         let browser = HushPage(initial: url, temporary: temporary, store: store)
-        browser.finished = { [weak self] last in
-            guard let last = last, let data = try? JSONSerialization.data(withJSONObject: [last.absoluteString]),
-                  let argument = String(data: data, encoding: .utf8) else { return }
-            self?.shell.evaluateJavaScript("window.hushNativeClosed(" + argument + "[0])", completionHandler: nil)
+        browser.finished = { [weak self] last,panel in
+            guard let data = try? JSONSerialization.data(withJSONObject:[last?.absoluteString ?? "",panel ?? ""]),
+                  let argument = String(data:data,encoding:.utf8) else { return }
+            self?.shell.evaluateJavaScript("(function(a){if(a[0])window.hushNativeClosed(a[0]);if(a[1])window.hushOpenPanel(a[1]);})(" + argument + ")",completionHandler:nil)
         }
         browser.bookmarkPage = { [weak self] url, completed in
             guard let self = self, !temporary, let raw = try? JSONSerialization.data(withJSONObject:[url.absoluteString]),
@@ -136,6 +142,21 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         present(browser, animated: true)
     }
 #if HUSH_SMOKE_TEST
+    private func capturePanels(_ names:[String],directory:URL,completion:@escaping () -> Void) {
+        guard let name = names.first else {
+            shell.evaluateJavaScript("document.getElementById('settingsPanel').querySelector('[data-close-screen]').click()") { _,_ in completion() }
+            return
+        }
+        shell.evaluateJavaScript("window.hushOpenPanel('" + name + "')") { [weak self] _,_ in
+            guard let self = self else { completion(); return }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.45) {
+                self.shell.takeSnapshot(with:nil) { image,_ in
+                    if let image = image { try? image.pngData()?.write(to:directory.appendingPathComponent("hush-" + name + ".png")) }
+                    self.capturePanels(Array(names.dropFirst()),directory:directory,completion:completion)
+                }
+            }
+        }
+    }
     private var hasSmokeRun = false
     private var proxyProbe: WKWebView?
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -157,9 +178,23 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
         if(quick!==4)throw Error('Missing quick actions');
         const result=window.hushNativeBookmark('https://example.com/');
         if(result!=='Bookmark added')throw Error('Native bookmark bridge failed');
+        const by=id=>document.getElementById(id);
+        const opened=name=>by(name+'Panel').open;
+        by('openBookmarks').click();
+        if(!opened('bookmarks')||opened('history')||opened('settings')||!by('bookmarksContent').textContent.includes('example.com'))throw Error('Bookmarks screen not independent');
+        by('bookmarksSearch').value='no-match';by('bookmarksSearch').dispatchEvent(new Event('input'));
+        if(!by('bookmarksContent').textContent.includes('No matches'))throw Error('Bookmark search failed');
+        by('bookmarksPanel').querySelector('[data-close-screen]').click();
+        by('openHistory').click();
+        if(!opened('history')||opened('bookmarks')||opened('settings')||!by('historyContent').textContent.includes('No history yet')||by('historyContent').textContent.includes('example.com'))throw Error('History screen not independent');
+        by('historyPanel').querySelector('[data-close-screen]').click();
+        by('openSettings').click();
+        if(!opened('settings')||opened('bookmarks')||opened('history')||!by('settingsContent').textContent.includes('Connections')||!by('settingsContent').textContent.includes('Search engine'))throw Error('Settings screen not independent');
+        by('settingsPanel').querySelector('[data-close-screen]').click();
+        if(document.querySelector('.screenPanel[open]'))throw Error('Panel failed to close');
         const social=document.getElementById('social').childElementCount;
         if(social!==16)throw Error('Incorrect directory');
-        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,version:document.querySelector('.brand small').textContent});
+        return JSON.stringify({ok:true,secureContext:true,encryptedSession:true,socialIcons:social,quickActions:quick,nativeBookmarkBridge:true,separateScreensVerified:true,version:document.querySelector('.brand small').textContent});
         """
         shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self else { return }
@@ -220,6 +255,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                         DispatchQueue.main.async {
                             guard rule != nil else { report(["ok":false,"error":error?.localizedDescription ?? "Rule compile failed"]); return }
                             results["contentRulesCompiled"] = true
+                            self.capturePanels(["bookmarks","history","settings"],directory:dir) {
                             self.shell.evaluateJavaScript("document.querySelector('[aria-label=\"Social: Instagram\"]').click()") { _, error in
                                 guard error == nil else { report(["ok":false,"error":"Could not select Instagram"]); return }
                                 DispatchQueue.main.asyncAfter(deadline:.now()+2) {
@@ -233,6 +269,7 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                                     results["pageToolsVerified"] = true
                                     report(results)
                                 }
+                            }
                             }
                         }
                     }

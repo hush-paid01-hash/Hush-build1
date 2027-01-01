@@ -94,8 +94,9 @@ function applyTheme(){const effective=theme==='system'?(matchMedia('(prefers-col
 function button(label,fn,cls,ic){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;if(cls)b.className=cls;if(ic)icon(b,ic);return b}
 function text(tag,value,cls){const e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e}
 function hideSuggestions(){$('suggestions').hidden=true;$('go').hidden=true}
-function dismiss(){if($('sheet').open)$('sheet').close();hideSuggestions()}
-function show(title){hideSuggestions();$('sheetTitle').textContent=title;$('sheetContent').replaceChildren();if(!$('sheet').open)$('sheet').showModal();return $('sheetContent')}
+function closeScreens(){for(const name of ['bookmarks','history','settings']){const panel=$(name+'Panel');if(panel.open)panel.close()}}
+function dismiss(){if($('sheet').open)$('sheet').close();closeScreens();hideSuggestions()}
+function show(title){closeScreens();hideSuggestions();$('sheetTitle').textContent=title;$('sheetContent').replaceChildren();if(!$('sheet').open)$('sheet').showModal();return $('sheetContent')}
 function closeTab(i){closeNativeSession(tabs[i]);closed=rememberClosed(closed,tabs[i]);tabs.splice(i,1);if(!tabs.length)tabs.push(tab());if(i<active)active--;active=Math.min(active,tabs.length-1);render()}
 function newTab(privateMode=false){if(tabs.length>=MAX_TABS){status('Close a tab before opening another.');return}tabs.push(tab(privateMode));active=tabs.length-1;dismiss();render()}
 function switchTab(i){active=i;dismiss();render();openNativePage()}
@@ -126,14 +127,14 @@ function favoriteButton(f,social=false){const b=button('',()=>go(f.url),'favorit
 function row(label,onClick,action,actionLabel){const r=document.createElement('div');r.className='listRow';const b=button(label,onClick);r.append(b);if(action){const a=button('×',action);a.setAttribute('aria-label',actionLabel||'Remove '+label);r.append(a)}return r}
 function renderStart(){
  const old=$('privacyBadge');if(old)old.remove();
- const badge=button(guestMode?'Guest session · Not saved':'Encrypted session · Privacy settings',()=>library('settings'),'privacyBadge','lock');badge.id='privacyBadge';$('start').insertBefore(badge,$('favorites').previousElementSibling);
+ const badge=button(guestMode?'Guest session · Not saved':'Encrypted session · Privacy settings',()=>openSettings(),'privacyBadge','lock');badge.id='privacyBadge';$('start').insertBefore(badge,$('favorites').previousElementSibling);
 
  $('quickActions').replaceChildren();
  const tools=[
  ['Private tab','lock',()=>newTab(true)],
- ['Bookmarks','book',()=>library('bookmarks')],
- ['History','clock',()=>library('history')],
- ['Lock HUSH','shield',lockSession]
+ ['Bookmarks','book',()=>openBookmarks()],
+ ['History','clock',()=>openHistory()],
+ ['Settings','gear',()=>openSettings()]
  ];
  for(const [name,ic,action] of tools){
   const b=button('',action,'quickAction');b.setAttribute('aria-label',name);
@@ -174,29 +175,85 @@ function favoriteEditor(index=null,preset=''){
  },'primary'));
 }
 function manageFavorites(){
- const root=show('Manage favorites');actions(root,[button('+ Add favorite',()=>favoriteEditor(),'primary'),button('Settings',()=>library('settings'),'secondary','gear')]);
+ const root=show('Manage favorites');actions(root,[button('+ Add favorite',()=>favoriteEditor(),'primary'),button('Settings',()=>openSettings(),'secondary','gear')]);
  if(!favorites.length)root.append(text('p','No favorites yet. Add one above.','sheetNote'));
  favorites.forEach((f,i)=>root.append(row(f.title,()=>favoriteEditor(i),()=>{favorites.splice(i,1);render();manageFavorites()},'Remove favorite '+f.title)));
  root.append(button('Restore default favorites',()=>{if(confirm('Replace your favorites with the six default websites?')){favorites=defaultFavorites();render();manageFavorites()}},'secondary'));
 }
-function library(page='bookmarks'){
- const root=show('Library'),seg=text('div','','segment');
- for(const [k,name] of [['bookmarks','Bookmarks'],['history','History'],['settings','Settings']])seg.append(button(name,()=>library(k),k===page?'active':''));
- root.append(seg);
- if(page==='settings'){
-  const backupAction=button('Export encrypted backup',backupCurrent,'secondary','share');backupAction.disabled=guestMode||cur().private;
-  const themeLabel=text('label','Appearance','field'),themeSelect=document.createElement('select');for(const t of ['light','dark','system']){const opt=text('option',t[0].toUpperCase()+t.slice(1));opt.value=t;themeSelect.append(opt)}themeSelect.value=theme;themeSelect.onchange=()=>{theme=themeSelect.value;render()};themeLabel.append(themeSelect);
-  const engineLabel=text('label','Search engine','field'),select=document.createElement('select');for(const [key,label] of [['duckduckgo','DuckDuckGo'],['google','Google'],['bing','Bing']]){const opt=text('option',label);opt.value=key;select.append(opt)}select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
-  const toggle=text('label','Save recently visited sites','toggleRow'),check=document.createElement('input');check.type='checkbox';check.checked=saveHistory;check.onchange=()=>{saveHistory=check.checked;render()};toggle.append(check);
-  const outgoing=text('label','Allow explicit links outside HUSH','toggleRow'),outside=document.createElement('input');outside.type='checkbox';outside.checked=allowExternal;outside.onchange=()=>{allowExternal=outside.checked;render()};outgoing.append(outside);
-  outgoing.hidden=true;root.append(text('h3','Privacy & security','sheetTitle'),text('p',guestMode?'Guest mode · Nothing is persisted.':'Encrypted session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock'),backupAction,text('p','VPN and proxy controls are on the native start screen; VPN requires compatible signed entitlements and provider settings.','sheetNote'),text('p','Known tracking destinations and common tracking parameters are filtered. The in-app browser also blocks a limited list of third-party tracker hosts; no blocker catches every tracker.','sheetNote'),outgoing,text('p','External apps are blocked in this edition.','sheetNote'),themeLabel,engineLabel,toggle,text('p','This controls the recent list only. Ordinary open tabs still keep their entered addresses for session recovery.','sheetNote'),button('Manage favorites',manageFavorites,'secondary'),text('hr','','dividerLine'),button('Clear session and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger'),text('p','HUSH encrypts its own saved session, not ordinary website login cookies or network traffic. Temporary and guest browsing use nonpersistent website storage.','sheetNote'));return;
- }
- if(cur().private){root.append(text('p','Saved data is hidden in temporary tabs. Switch to an ordinary tab to access it.','sheetNote'));return}
- const items=page==='bookmarks'?bookmarks:recent;
- if(!items.length)root.append(text('p',page==='bookmarks'?'No bookmarks. Save a website from its destination screen.':'No recently entered websites.','sheetNote'));
- for(const u of items)root.append(row(displayName(u),()=>go(u),()=>{if(page==='bookmarks')bookmarks=bookmarks.filter(v=>v!==u);else recent=recent.filter(v=>v!==u);render();library(page)},'Remove '+displayName(u)));
- if(items.length)root.append(button(page==='bookmarks'?'Clear bookmarks':'Clear recently visited',()=>{if(confirm('Clear this list?')){if(page==='bookmarks')bookmarks=[];else recent=[];render();library(page)}},'secondary danger'));
+function showScreen(name){
+ dismiss();const panel=$(name+'Panel');panel.showModal();panel.scrollTop=0;return $(name+'Content');
 }
+function collectionEmpty(root,iconName,title,note){
+ const e=text('div','','panelEmpty');icon(e,iconName);e.append(text('strong',title),text('p',note));root.append(e);
+}
+function collectionRow(u,onRemove){
+ const row=text('div','','collectionRow'),open=button('',()=>go(u),'collectionOpen');
+ const mark=text('span','','collectionMark'),logo=brandMarkup(new URL(u).hostname);
+ if(logo)mark.innerHTML=logo;else mark.append(text('span',displayName(u).slice(0,1).toUpperCase(),'genericMark'));
+ const labels=text('span','','collectionText');labels.append(text('strong',displayName(u)),text('small',u));open.append(mark,labels);
+ const remove=button('',onRemove,'collectionRemove','close');remove.setAttribute('aria-label','Remove '+displayName(u));row.append(open,remove);return row;
+}
+function renderCollection(name){
+ const isBookmarks=name==='bookmarks',root=$(name+'Content'),search=$(name+'Search');
+ root.replaceChildren();search.disabled=cur().private;
+ if(cur().private){collectionEmpty(root,'lock','Temporary browsing','Saved websites are hidden while this temporary tab is active.');return}
+ const items=isBookmarks?bookmarks:recent,query=search.value.trim().toLowerCase();
+ const shown=items.filter(u=>u.toLowerCase().includes(query));
+ if(!shown.length)collectionEmpty(root,isBookmarks?'book':'clock',query?'No matches':isBookmarks?'No bookmarks yet':'No history yet',query?'Try another search.':isBookmarks?'Save a page using Add bookmark in Page tools.':'Visited websites will appear here when saving history is enabled.');
+ else{
+  const card=text('div','','collectionCard');for(const u of shown)card.append(collectionRow(u,()=>{
+   if(isBookmarks)bookmarks=bookmarks.filter(v=>v!==u);else recent=recent.filter(v=>v!==u);
+   render();renderCollection(name);
+  }));root.append(card);
+ }
+ if(items.length){
+  const clear=button(isBookmarks?'Clear all bookmarks':'Clear browsing history',()=>{
+   const message=isBookmarks?'Remove all saved bookmarks? Favorites and history will stay.':'Clear HUSH’s recently visited websites? Bookmarks, open tabs and website login cookies will stay.';
+   if(confirm(message)){if(isBookmarks)bookmarks=[];else recent=[];render();search.value='';renderCollection(name)}
+  },'secondary danger panelAction');root.append(clear);
+ }
+ if(!isBookmarks)root.append(text('p','History lists recently visited addresses. Temporary tabs are never included. Open tabs may retain their addresses separately.','sheetNote'));
+}
+function openBookmarks(){showScreen('bookmarks');$('bookmarksSearch').value='';renderCollection('bookmarks')}
+function openHistory(){showScreen('history');$('historySearch').value='';renderCollection('history')}
+function settingGroup(root,title,children){
+ const group=text('section','','settingsGroup');group.append(text('h2',title));const card=text('div','','settingsCard');card.append(...children);group.append(card);root.append(group);
+}
+function openSettings(){
+ const root=showScreen('settings');root.replaceChildren();
+ const themeLabel=text('label','Appearance','field'),themeSelect=document.createElement('select');
+ for(const t of ['light','dark','system']){const opt=text('option',t[0].toUpperCase()+t.slice(1));opt.value=t;themeSelect.append(opt)}
+ themeSelect.value=theme;themeSelect.onchange=()=>{theme=themeSelect.value;render()};themeLabel.append(themeSelect);
+ const engineLabel=text('label','Search engine','field'),select=document.createElement('select');
+ for(const [key,label] of [['duckduckgo','DuckDuckGo'],['google','Google'],['bing','Bing']]){const opt=text('option',label);opt.value=key;select.append(opt)}
+ select.value=engine;select.onchange=()=>{engine=select.value;persist()};engineLabel.append(select);
+ settingGroup(root,'General',[themeLabel,engineLabel,button('Manage favorites',manageFavorites,'secondary','star')]);
+ const backupAction=button('Export encrypted backup',backupCurrent,'secondary','share');backupAction.disabled=guestMode||cur().private;
+ const lock=button(guestMode?'Exit guest mode':'Lock encrypted session',lockSession,'secondary','lock');
+ settingGroup(root,'Privacy & security',[
+  text('p',guestMode?'Guest mode · Changes are not persisted.':'Encrypted HUSH session · AES-256-GCM. Passphrase required after reopening.','sheetNote'),
+  lock,backupAction,
+  text('p','Known tracker destinations and common tracking parameters are filtered. The in-app browser blocks a limited list of third-party trackers. External app navigation remains blocked.','sheetNote'),
+  text('p','Ordinary website cookies are not encrypted by the HUSH passphrase. Temporary and guest tabs use nonpersistent website storage.','sheetNote')
+ ]);
+ const network=window.webkit?.messageHandlers?.hushSettings;
+ if(network)settingGroup(root,'Connections',[
+  button('VPN settings',()=>network.postMessage('vpn'),'secondary','lock'),
+  button('Proxy settings',()=>network.postMessage('proxy'),'secondary','globe'),
+  text('p','Optional. A VPN requires compatible signing entitlements and provider settings. Proxy mode never falls back to a direct route.','sheetNote')
+ ]);
+ const toggle=text('label','Save recently visited websites','toggleRow'),check=document.createElement('input');
+ check.type='checkbox';check.checked=saveHistory;check.onchange=()=>{saveHistory=check.checked;render()};toggle.append(check);
+ settingGroup(root,'Browsing data',[
+  toggle,text('p','This controls History, not open tabs. Manage or clear visited websites on the separate History screen.','sheetNote'),
+  button('Clear open tabs and history',()=>{if(confirm('Clear all HUSH tabs, recently closed tabs and entered-address history? Favorites and bookmarks will remain.')){window.webkit?.messageHandlers?.hushSession?.postMessage({action:'clear'});tabs=[tab()];active=0;recent=[];closed=[];clearPreview();dismiss();render()}},'secondary danger')
+ ]);
+ settingGroup(root,'About',[text('p','HUSH Web Browser v0.9.4 · iPhone','sheetNote'),text('p','Your browser data is stored on this device.','sheetNote')]);
+}
+window.hushOpenPanel=function(name){if(!unlocked)return false;if(name==='bookmarks')openBookmarks();else if(name==='history')openHistory();else if(name==='settings')openSettings();else return false;return true};
+document.querySelectorAll('[data-close-screen]').forEach(b=>b.onclick=dismiss);
+$('bookmarksSearch').oninput=()=>renderCollection('bookmarks');
+$('historySearch').oninput=()=>renderCollection('history');
 function suggestions(){
  const q=$('address').value.trim().toLowerCase();$('go').hidden=!q;
  const wrap=$('suggestions');wrap.replaceChildren();if(!q||cur().private){wrap.hidden=true;return}
@@ -208,7 +265,7 @@ $('address').oninput=suggestions;$('address').onfocus=()=>{$('go').hidden=false}
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#form,#suggestions'))hideSuggestions()});
 $('tabCount').onclick=tabOverview;$('tabOverview').onclick=tabOverview;$('newTab').onclick=()=>newTab();
 $('back').onclick=()=>{move(cur(),-1);render();openNativePage()};$('forward').onclick=()=>{move(cur(),1);render();openNativePage()};$('home').onclick=()=>{visit(cur(),'');render()};
-$('library').onclick=()=>library();$('dismiss').onclick=dismiss;
+$('openBookmarks').onclick=openBookmarks;$('openHistory').onclick=openHistory;$('openSettings').onclick=openSettings;$('dismiss').onclick=dismiss;
 $('addFavorite').onclick=()=>favoriteEditor();$('manageFavorites').onclick=manageFavorites;
 $('saveFavorite').onclick=()=>favoriteEditor(null,url());
 $('bookmark').onclick=()=>{const u=url();if(!u||cur().private)return;if(bookmarks.includes(u))bookmarks=bookmarks.filter(v=>v!==u);else if(bookmarks.length<MAX_BOOKMARKS)bookmarks.push(u);else{status('Bookmark limit reached.');return}render()};

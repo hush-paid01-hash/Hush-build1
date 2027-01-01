@@ -20,3 +20,45 @@ header.brand {gap:13px;margin:4px auto 19px}
 html[data-theme=dark] .favoriteIcon{box-shadow:inset 0 1px 1px #fff2,0 3px 8px #0005}
 .privacyGate .gateCard>img{border-radius:13px;box-shadow:0 5px 14px #001c3840}
 @media(max-width:350px){.quickActions{gap:5px}.quickLabel{font-size:9.5px}}
+
+/* Independent full-screen browser destinations, not a segmented library. */
+.bottomTools button{min-width:44px;padding:0 1px;gap:2px;align-content:center}
+.bottomTools button small{font-size:9px;font-weight:650;letter-spacing:-.1px;line-height:1.1}
+.bottomTools button span{display:grid;place-items:center}
+.bottomTools button span svg{width:24px;height:24px}
+.screenPanel{position:fixed;inset:0;width:100%;height:100%;max-height:none;max-width:none;margin:0;border:0;padding:0;background:var(--bg);color:var(--text);overflow:auto;overscroll-behavior:contain}
+.screenPanel::backdrop{background:var(--bg)}
+.screenHeader{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;gap:10px;align-items:center;justify-content:space-between;padding:22px 20px 14px;border-bottom:1px solid var(--line)}
+.screenHeader h1{font-size:31px;line-height:1.08;letter-spacing:-.9px;margin:0 0 4px;font-weight:760}
+.screenHeader p{font-size:13px;margin:0;color:var(--muted)}
+.screenHeader .panelDone{font-weight:700;color:var(--accent)}
+.screenContent{padding:16px 18px 32px;max-width:740px;margin:auto}
+.collectionSearch{display:flex;align-items:center;gap:9px;background:var(--tile);padding:0 12px;border-radius:13px;min-height:46px;margin-bottom:18px;color:var(--muted)}
+.collectionSearch input{border:0;background:none;outline:none;flex:1;min-width:0;min-height:44px;font-size:16px}
+.collectionSearch svg{width:20px;height:20px}
+.collectionCard,.settingsCard{background:var(--surface);border-radius:18px;border:1px solid var(--line);overflow:hidden;margin-bottom:15px;padding:0}
+.collectionRow{display:flex;align-items:center;gap:10px;min-height:65px;border-bottom:1px solid var(--line);padding:8px 10px}
+.collectionRow:last-child{border:0}
+.collectionOpen{flex:1;min-width:0;text-align:left;display:flex;gap:11px;align-items:center;padding:4px;min-height:48px}
+.collectionMark{flex:none;display:grid;place-items:center;width:42px;height:42px;background:var(--tile);border-radius:12px;color:var(--accent)}
+.collectionMark svg{width:24px;height:24px;stroke:none}
+.collectionMark .genericMark{font-size:19px;font-weight:700}
+.collectionText{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.collectionText strong,.collectionText small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.collectionText strong{font-size:15px;font-weight:650}
+.collectionText small{font-size:12px;color:var(--muted)}
+.collectionRemove{color:var(--muted);width:44px;min-height:44px;flex:none}
+.collectionRemove svg{width:19px;height:19px}
+.panelEmpty{padding:38px 16px;background:var(--surface);border-radius:18px;text-align:center;color:var(--muted);margin:0 0 18px}
+.panelEmpty>svg{display:block;margin:0 auto 10px;width:34px;height:34px;color:var(--accent)}
+.panelEmpty strong,.panelEmpty p{display:block;margin:5px 0}
+.panelEmpty p{font-size:13px;line-height:1.5}
+.panelAction{width:100%;margin-bottom:12px}
+.settingsGroup h2{font-size:13px;font-weight:700;letter-spacing:.25px;text-transform:uppercase;color:var(--muted);margin:22px 0 8px 4px}
+.settingsGroup:first-child h2{margin-top:0}
+.settingsCard{padding:11px 14px;display:flex;flex-direction:column;gap:8px}
+.settingsCard .secondary{width:100%;justify-content:flex-start}
+.settingsCard .field{margin:5px 0}
+.settingsCard .sheetNote{margin:1px 0 6px}
+.settingsCard .toggleRow{margin:3px 0}
+@media(max-width:350px){.bottomTools button small{font-size:8px}.bottomTools button{min-width:40px}}

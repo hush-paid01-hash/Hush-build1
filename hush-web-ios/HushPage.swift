@@ -5,7 +5,8 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     let initial: URL
     let temporary: Bool
     let dataStore: WKWebsiteDataStore
-    var finished: ((URL?) -> Void)?
+    var finished: ((URL?, String?) -> Void)?
+    private var returnPanel: String?
     var bookmarkPage: ((URL, @escaping (String) -> Void) -> Void)?
     private var pageTools: UIButton!
     private var findQuery = ""
@@ -257,11 +258,17 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         }
         close()
     }
+    private func openHomePanel(_ panel:String) {
+        guard activeDownloads.isEmpty else { status("Finish active downloads before opening "+panel); return }
+        returnPanel = panel
+        close()
+    }
     private func close() {
         let last = safeHistory(lastCommitted)
         let callback = finished
+        let panel = returnPanel
         downloads.clearTemporary()
-        dismiss(animated: true) { callback?(last) }
+        dismiss(animated: true) { callback?(last,panel) }
     }
     @objc private func reload() { if page.reloadFromOrigin() == nil { go(lastCommitted ?? initial) } }
     @objc private func goBack() { if page.canGoBack { page.goBack() } }
@@ -294,6 +301,9 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
                 share.popoverPresentationController?.sourceView = self.pageTools
                 self.present(share,animated:true)
             })
+        }
+        for (label,panel) in [("Bookmarks","bookmarks"),("History","history"),("Settings","settings")] {
+            sheet.addAction(UIAlertAction(title:label,style:.default) { [weak self] _ in self?.openHomePanel(panel) })
         }
         sheet.addAction(UIAlertAction(title:"Page diagnostics",style:.default) { [weak self] _ in self?.showDiagnostics() })
         sheet.addAction(UIAlertAction(title:"HUSH VPN",style:.default) { [weak self] _ in self?.showVPN() })

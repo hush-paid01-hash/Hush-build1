@@ -42,8 +42,9 @@ xcrun simctl io "$device" screenshot smoke/start-page.png || true
 test -f "$data/Documents/hush-smoke.json"
 cp "$data/Documents/hush-smoke.json" smoke/result.json
 test ! -f "$data/Documents/hush-start.png" || cp "$data/Documents/hush-start.png" smoke/hush-start.png
+for name in bookmarks history settings; do test -s "$data/Documents/hush-$name.png"; cp "$data/Documents/hush-$name.png" "smoke/hush-$name.png"; done
 cat smoke/result.json
-python3 -c 'import json; d=json.load(open("smoke/result.json")); assert d["ok"] and d["encryptedSession"] and d["socialIcons"]==16 and d["downloadStorage"] and d["contentRulesCompiled"] and d["inAppInstagramView"] and d["vpnControlsRendered"] and not d["vpnTunnelTested"] and d["proxyControlsRendered"] and d["proxyConfiguration"] and d["proxyFailoverBlocked"] and d["pageDiagnosticsInstalled"] and d["pageToolsVerified"] and d["nativeBookmarkBridge"] and d["quickActions"]==4 and "v0.9.3" in d["version"]'
+python3 -c 'import json; d=json.load(open("smoke/result.json")); assert d["ok"] and d["encryptedSession"] and d["socialIcons"]==16 and d["downloadStorage"] and d["contentRulesCompiled"] and d["inAppInstagramView"] and d["vpnControlsRendered"] and not d["vpnTunnelTested"] and d["proxyControlsRendered"] and d["proxyConfiguration"] and d["proxyFailoverBlocked"] and d["pageDiagnosticsInstalled"] and d["pageToolsVerified"] and d["nativeBookmarkBridge"] and d["quickActions"]==4 and d["separateScreensVerified"] and "v0.9.4" in d["version"]'
 
 for i in {1..12}; do grep -q 'CONNECT hush-proxy-test.invalid:443' "$RUNNER_TEMP/hush-proxy-probe.log" && break; sleep 1; done
 cat "$RUNNER_TEMP/hush-proxy-probe.log"
