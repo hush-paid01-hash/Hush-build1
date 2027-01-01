@@ -16,11 +16,11 @@ import os, plistlib
 from pathlib import Path
 p=Path(os.environ['APP_PATH'])/'Info.plist'
 p.write_bytes(plistlib.dumps({
-'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'HUSHWeb','CFBundleIdentifier':'Azor8289','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'HUSH Web Browser','CFBundleDisplayName':'HUSH Web','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.9.4','CFBundleVersion':'8','CFBundleSupportedPlatforms':['iPhoneOS'],'MinimumOSVersion':'16.0','LSRequiresIPhoneOS':True,'UIDeviceFamily':[1],'UILaunchScreen':{},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'CFBundleIconName':'AppIcon'}},'UIRequiresFullScreen':True,
+'CFBundleDevelopmentRegion':'en','CFBundleExecutable':'HUSHWeb','CFBundleIdentifier':'com.Fxqq.Ywo5Ds','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'HUSH Web Browser','CFBundleDisplayName':'HUSH Web','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.9.5','CFBundleVersion':'9','CFBundleSupportedPlatforms':['iPhoneOS'],'MinimumOSVersion':'16.0','LSRequiresIPhoneOS':True,'UIDeviceFamily':[1],'UILaunchScreen':{},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon60x60'],'CFBundleIconName':'AppIcon'}},'UIRequiresFullScreen':True,
 }))
 PY
 plutil -lint "$app/Info.plist"
-test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = Azor8289
+test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.Fxqq.Ywo5Ds
 xcrun lipo -archs "$app/HUSHWeb" | grep -w arm64
 xcrun vtool -show-build "$app/HUSHWeb" | grep -w IOS
 codesign --force --sign - --entitlements HushVPN.entitlements "$app"
@@ -28,7 +28,7 @@ codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/HushVPN-actual.plist" 2>/de
 test "$(plutil -extract com.apple.developer.networking.vpn.api.0 raw "$RUNNER_TEMP/HushVPN-actual.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.networking.vpn.api:0' "$RUNNER_TEMP/HushVPN-actual.plist")" = allow-vpn
 cp HushVPN.entitlements dist/HushVPN.entitlements
 test -s "$app/Web/bundle.js"
-grep -q 'Web Browser v0.9.4' "$app/Web/index.html"
-(cd "$root" && zip -qry "$GITHUB_WORKSPACE/hush-web-ios/dist/HUSH-Web-Browser-v0.9.4-Azor8289-VPN-Proxy-resign-required.ipa" Payload)
-unzip -tq dist/HUSH-Web-Browser-v0.9.4-Azor8289-VPN-Proxy-resign-required.ipa
-shasum -a 256 dist/HUSH-Web-Browser-v0.9.4-Azor8289-VPN-Proxy-resign-required.ipa > dist/HUSH-Web-Browser-v0.9.4-Azor8289-VPN-Proxy-resign-required.ipa.sha256
+grep -q 'Web Browser v0.9.5' "$app/Web/index.html"
+(cd "$root" && zip -qry "$GITHUB_WORKSPACE/hush-web-ios/dist/HUSH-Web-Browser-v0.9.5-com.Fxqq.Ywo5Ds-VPN-Proxy-resign-required.ipa" Payload)
+unzip -tq dist/HUSH-Web-Browser-v0.9.5-com.Fxqq.Ywo5Ds-VPN-Proxy-resign-required.ipa
+shasum -a 256 dist/HUSH-Web-Browser-v0.9.5-com.Fxqq.Ywo5Ds-VPN-Proxy-resign-required.ipa > dist/HUSH-Web-Browser-v0.9.5-com.Fxqq.Ywo5Ds-VPN-Proxy-resign-required.ipa.sha256
