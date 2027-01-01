@@ -216,6 +216,8 @@ final class HushHome: UIViewController, WKNavigationDelegate, WKUIDelegate, WKSc
                                         report(["ok":false,"error":"In-app native browser bridge did not open"]); return
                                     }
                                     results["inAppInstagramView"] = true
+                                    guard browser.diagnosticsInstalled else { report(["ok":false,"error":"Page diagnostics missing"]); return }
+                                    results["pageDiagnosticsInstalled"] = true
                                     report(results)
                                 }
                             }

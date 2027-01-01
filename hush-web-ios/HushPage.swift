@@ -14,6 +14,41 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     private var progressObservation: NSKeyValueObservation?
     private var back: UIButton!, forward: UIButton!, shield: UIButton!
     private var lastCommitted: URL?
+    private var loadStarted = Date()
+    private var mainHTTPStatus: Int?
+    private var loadError: String?
+    private var loadPhase = "Preparing"
+    private let diagnosticWorld = WKContentWorld.world(name: "HUSH.PageHealth")
+    private var configuredProxy: HushProxySettings?
+
+    // Local-only resource counters, in a separate JavaScript world. No cookies,
+    // credentials, page content, full URLs, analytics or additional requests.
+    static let diagnosticScript = #"""
+    (() => {
+      const failed = Object.create(null);
+      let errors = 0, overflow = 0;
+      window.addEventListener("error", event => {
+        const target = event.target;
+        if (target && ["SCRIPT","LINK","IMG"].includes(target.tagName)) {
+          try {
+            const u = new URL(target.src || target.href, document.baseURI);
+            if (u.protocol !== "https:" || !u.hostname) return;
+            const key = target.tagName.toLowerCase() + " " + u.hostname;
+            if (Object.hasOwn(failed, key) || Object.keys(failed).length < 12) {
+              failed[key] = Math.min((failed[key] || 0) + 1, 999);
+            } else { overflow = Math.min(overflow + 1, 999); }
+          } catch (_) {}
+        } else { errors = Math.min(errors + 1, 999); }
+      }, true);
+      window.addEventListener("unhandledrejection", () => {
+        errors = Math.min(errors + 1, 999);
+      });
+      globalThis.hushPageHealth = () => ({
+        state: document.readyState, errors, overflow, failed: {...failed}
+      });
+    })();
+    """#
+
     private var contentRule: WKContentRuleList?
     private var protectionOn = true
     private let downloads: HushDownloadStore
@@ -43,6 +78,8 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.userContentController.addUserScript(WKUserScript(source: Self.diagnosticScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: diagnosticWorld))
+        if HushProxyStore.enabled { configuredProxy = try? HushProxyStore.read() }
         page = WKWebView(frame: .zero, configuration: config)
         page.navigationDelegate = self; page.uiDelegate = self
         page.allowsBackForwardNavigationGestures = true
@@ -58,8 +95,13 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabel
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 2
+        statusLabel.numberOfLines = 3
         statusLabel.text = "Preparing tracker protection…"
+        statusLabel.isUserInteractionEnabled = true
+        statusLabel.isAccessibilityElement = true
+        statusLabel.accessibilityTraits = .button
+        statusLabel.accessibilityHint = "Tap for page diagnostics"
+        statusLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showDiagnostics)))
 
         address.borderStyle = .roundedRect; address.font = .systemFont(ofSize: 15)
         address.autocapitalizationType = .none; address.autocorrectionType = .no
@@ -113,7 +155,55 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         } else { protectionOn = false; status("Tracker protection unavailable"); go(initial) }
     }
 
-    private func status(_ text: String) { statusLabel.text = HushProxyStore.enabled ? "Proxy configured · " + text : text }
+    private func status(_ text: String) {
+        statusLabel.text = (configuredProxy != nil ? "Proxy configured · " : "") + text + "\nTap for page diagnostics"
+    }
+
+    @objc private func showDiagnostics() {
+        let snapshot = "Route: " + (configuredProxy != nil ? "Proxy configured, no direct fallback" : "System network") +
+            "\nTrackers: " + (protectionOn ? "Blocking on" : "Relaxed") +
+            "\nMain page: " + loadPhase +
+            "\nHTTP: " + (mainHTTPStatus.map { String($0) } ?? "No response") +
+            "\nTime: " + String(max(0, Int(Date().timeIntervalSince(loadStarted)))) + " seconds" +
+            (loadError.map { "\nError: " + $0 } ?? "")
+        page.evaluateJavaScript("typeof hushPageHealth === 'function' ? hushPageHealth() : null", in: nil, in: diagnosticWorld) { [weak self] result in
+            guard let self = self, self.presentedViewController == nil else { return }
+            var report = snapshot
+            if case let .success(value) = result, let data = value as? [String:Any] {
+                let ready = data["state"] as? String ?? "Unknown"
+                let count = data["errors"] as? Int ?? 0
+                report += "\nDocument: " + ready + "\nScript errors: " + String(count)
+                if let failed = data["failed"] as? [String:Int], !failed.isEmpty {
+                    report += "\nFailed resources (host and count):\n" + failed.keys.sorted().map { $0 + ": " + String(failed[$0] ?? 0) }.joined(separator: "\n")
+                    if let more = data["overflow"] as? Int, more > 0 { report += "\nOther resource errors: " + String(more) }
+                } else { report += "\nNo resource load errors observed." }
+            } else { report += "\nDocument diagnostics unavailable." }
+            report += "\n\nA completed document may still be waiting for scripts or a website response. Resource errors may also include blocked trackers. Retry checks the origin without changing your proxy or cookies."
+            let alert = UIAlertController(title:"Page diagnostics", message:report, preferredStyle:.alert)
+            alert.addAction(UIAlertAction(title:"Close",style:.cancel))
+            alert.addAction(UIAlertAction(title:"Copy report",style:.default) { _ in UIPasteboard.general.string = report })
+            alert.addAction(UIAlertAction(title:"Retry from origin",style:.default) { [weak self] _ in self?.reload() })
+            self.present(alert,animated:true)
+        }
+    }
+
+    // Handle only authentication for the exact configured proxy. Never pass
+    // proxy credentials to websites or override TLS certificate validation.
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.proxyType != nil else { completionHandler(.performDefaultHandling,nil); return }
+        guard let s = configuredProxy,
+              space.host.caseInsensitiveCompare(s.host) == .orderedSame,
+              space.port == Int(s.port),
+              [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodDefault].contains(space.authenticationMethod) else {
+            completionHandler(.performDefaultHandling,nil); return
+        }
+        guard challenge.previousFailureCount == 0, !s.username.isEmpty else {
+            loadError = "Proxy authentication rejected"; status("Proxy authentication rejected")
+            completionHandler(.cancelAuthenticationChallenge,nil); return
+        }
+        completionHandler(.useCredential, URLCredential(user:s.username,password:s.password,persistence:.none))
+    }
     private func go(_ url: URL) {
         let target = protectionOn ? HushPolicy.clean(url) : url
         guard !protectionOn || !HushPolicy.isTracker(target) else { status("Known tracker blocked"); return }
@@ -129,7 +219,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
             if self.protectionOn { self.page.configuration.userContentController.add(rule) }
             else { self.page.configuration.userContentController.remove(rule) }
             self.status(self.protectionOn ? "Tracker protection on" : "Tracker protection relaxed")
-            self.page.reload()
+            self.reload()
         })
         present(alert, animated: true)
     }
@@ -161,7 +251,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         downloads.clearTemporary()
         dismiss(animated: true) { callback?(last) }
     }
-    @objc private func reload() { page.reload() }
+    @objc private func reload() { if page.reloadFromOrigin() == nil { go(lastCommitted ?? initial) } }
     @objc private func goBack() { if page.canGoBack { page.goBack() } }
     @objc private func goForward() { if page.canGoForward { page.goForward() } }
     @objc private func showVPN() { HushVPN.show(from: self) }
@@ -193,6 +283,7 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         guard navigationResponse.response.url?.scheme?.lowercased() == "https" else { decisionHandler(.cancel); return }
+        if navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse { mainHTTPStatus = response.statusCode }
         if navigationResponse.canShowMIMEType { decisionHandler(.allow) } else { decisionHandler(.download) }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -200,15 +291,37 @@ final class HushPage: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDo
         return nil
     }
     func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo, completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) { completionHandler(nil) }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        loadStarted = Date(); mainHTTPStatus = nil; loadError = nil; loadPhase = "Connecting"
+        status("Loading page…")
+    }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        loadPhase = "Receiving document"
         if let url = webView.url, httpsURL(url.absoluteString) != nil { lastCommitted = url; address.text = url.absoluteString }
         update()
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(); status(protectionOn ? "Tracker protection on" : "Tracker protection off") }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        update(); if (error as NSError).code != NSURLErrorCancelled { status("Page could not load. Check your connection or reload.") }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        update(); loadPhase = "Document loaded"
+        if let code = mainHTTPStatus, code >= 400 { status("Website returned HTTP " + String(code)) }
+        else { status(protectionOn ? "Tracker protection on" : "Tracker protection relaxed") }
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { status("Page paused. Tap Reload to restore it."); update() }
+    private func pageFailed(_ error: Error) {
+        let e = error as NSError
+        update()
+        guard !(e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) else { return }
+        loadPhase = "Failed"
+        loadError = loadError ?? (e.domain + " " + String(e.code))
+        status("Page could not load · " + (loadError ?? "Unknown error"))
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { pageFailed(error) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { pageFailed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadPhase = "Web content process stopped"; status("Page paused. Tap Reload to restore it."); update() }
+#if HUSH_SMOKE_TEST
+    var diagnosticsInstalled: Bool {
+        page.configuration.userContentController.userScripts.contains { $0.source == Self.diagnosticScript } &&
+        statusLabel.isUserInteractionEnabled && statusLabel.accessibilityTraits.contains(.button)
+    }
+#endif
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { register(download) }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { register(download) }
     private func register(_ download: WKDownload) {
